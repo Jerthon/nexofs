@@ -1,0 +1,182 @@
+<!doctype html>
+<html lang="pt-BR">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Política de Privacidade — NexoFS</title>
+<meta name="description" content="Como o NexoFS trata os dados das suas contas de nuvem: tudo fica no seu computador, sem servidores do projeto e sem telemetria.">
+<link rel="icon" type="image/png" href="../assets/Logo_NexoFS_sem_fundo_quadrado.png">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&family=JetBrains+Mono:wght@400;500&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="../style.css">
+</head>
+<body>
+
+<nav class="nav">
+  <div class="wrap">
+    <a class="brand" href="../index.html">
+      <img src="../assets/Logo_NexoFS_sem_fundo_escuro.png" alt="NexoFS">
+    </a>
+    <div class="nav-links">
+      <a href="../index.html#recursos">Recursos</a>
+      <a href="../index.html#arquitetura">Arquitetura</a>
+      <a href="../index.html#instalar">Instalar</a>
+      <a href="https://github.com/jerthon/nexofs" target="_blank" rel="noopener">GitHub</a>
+    </div>
+    <a class="btn btn-primary" href="https://github.com/jerthon/nexofs" target="_blank" rel="noopener">Ver no GitHub</a>
+  </div>
+</nav>
+
+<header class="hero" style="padding: 72px 0 40px;">
+  <div class="wrap">
+    <div class="badge"><span class="dot"></span> Última atualização: 3 de dezembro de 2026</div>
+    <h1 style="font-size: clamp(2rem, 4vw, 3rem);">Política de <span class="grad">Privacidade</span></h1>
+    <p class="lead">Como o NexoFS trata os dados das suas contas de nuvem — e por que eles ficam só no seu computador.</p>
+  </div>
+</header>
+
+<section class="section" style="border-top:none; padding-top:0;">
+  <div class="wrap">
+    <article class="legal">
+
+      <div class="summary">
+        <p><strong>Em resumo:</strong> o NexoFS roda inteiramente no seu computador. O projeto não mantém servidores que recebam seus arquivos, suas credenciais ou dados de uso, e não há telemetria. Seus dados trafegam apenas entre o seu computador e o provedor de nuvem que você conectou (Google ou Microsoft).</p>
+      </div>
+
+      <ol class="legal-toc">
+        <li><a href="#escopo">A quem se aplica</a></li>
+        <li><a href="#acesso">Dados que o NexoFS acessa</a></li>
+        <li><a href="#armazenamento">Onde os dados ficam</a></li>
+        <li><a href="#compartilhamento">Compartilhamento</a></li>
+        <li><a href="#google">Uso limitado dos dados do Google</a></li>
+        <li><a href="#exclusao">Retenção, exclusão e revogação</a></li>
+        <li><a href="#seguranca">Segurança</a></li>
+        <li><a href="#direitos">Seus direitos (LGPD)</a></li>
+        <li><a href="#site">Este site</a></li>
+        <li><a href="#alteracoes">Alterações e contato</a></li>
+      </ol>
+
+      <h2 id="escopo">1. A quem se aplica</h2>
+      <p>Esta política cobre o software NexoFS — o serviço <code>nexofsd</code>, a ferramenta de linha de comando <code>nexofs</code> e a interface gráfica — e este site. O NexoFS é software livre, distribuído sob a licença AGPL-3.0-or-later e mantido como projeto de código aberto em <a href="https://github.com/jerthon/nexofs" target="_blank" rel="noopener">github.com/jerthon/nexofs</a>. Tudo o que está descrito aqui pode ser conferido no código-fonte.</p>
+
+      <h2 id="acesso">2. Dados que o NexoFS acessa</h2>
+      <p>Ao conectar uma conta, você autoriza o NexoFS, na tela de consentimento do próprio provedor, a usar as permissões abaixo:</p>
+      <div class="table-scroll">
+        <table>
+          <thead>
+            <tr><th>Provedor</th><th>Permissão</th><th>Para quê</th></tr>
+          </thead>
+          <tbody>
+            <tr>
+              <td>Google Drive</td>
+              <td><code>drive</code></td>
+              <td>Listar, baixar, enviar, renomear, mover e excluir arquivos e pastas do seu Drive, para mostrá-los na pasta montada e sincronizar as alterações que você faz nela.</td>
+            </tr>
+            <tr>
+              <td>Google</td>
+              <td><code>userinfo.email</code><br><code>userinfo.profile</code></td>
+              <td>Identificar a conta conectada (nome e e-mail) e exibi-la na interface, distinguindo contas quando há mais de uma.</td>
+            </tr>
+            <tr>
+              <td>OneDrive</td>
+              <td><code>Files.ReadWrite</code></td>
+              <td>Ler e gravar seus arquivos, com a mesma finalidade descrita para o Google Drive.</td>
+            </tr>
+            <tr>
+              <td>Microsoft</td>
+              <td><code>User.Read</code></td>
+              <td>Identificar a conta conectada (nome e e-mail).</td>
+            </tr>
+            <tr>
+              <td>Microsoft</td>
+              <td><code>offline_access</code></td>
+              <td>Receber um token de atualização, para o serviço continuar sincronizando sem pedir login a cada reinício.</td>
+            </tr>
+          </tbody>
+        </table>
+      </div>
+      <p>O NexoFS <strong>nunca vê sua senha</strong>. O login acontece no navegador do sistema, direto na página do Google ou da Microsoft (OAuth 2.0 com PKCE), e o aplicativo recebe apenas tokens de acesso.</p>
+      <p>O conteúdo dos arquivos só é baixado quando a função que você usou precisa dele: ao abrir um arquivo na pasta montada, ao fixá-lo para uso offline ou ao enviar uma alteração sua para a nuvem. No restante do tempo, o NexoFS trabalha apenas com metadados (nomes, tamanhos, datas e identificadores).</p>
+
+      <h2 id="armazenamento">3. Onde os dados ficam</h2>
+      <p>Tudo o que o NexoFS guarda fica no seu computador, dentro da sua conta de usuário:</p>
+      <ul>
+        <li><strong>Tokens de atualização:</strong> no chaveiro do sistema (Secret Service no GNOME, KWallet no KDE). Nunca são gravados no banco local nem nos logs.</li>
+        <li><strong>Índice de metadados:</strong> nomes, caminhos, tamanhos, datas e identificadores dos itens, em <code>~/.local/share/nexofs/metadata</code>.</li>
+        <li><strong>Cache de conteúdo:</strong> cópias dos arquivos que você abriu ou fixou para uso offline, em <code>~/.local/share/nexofs/cache</code>, com limite de tamanho configurável.</li>
+        <li><strong>Alterações pendentes e conflitos:</strong> mudanças locais aguardando envio e versões em conflito, preservadas até você decidir o que fazer, também em <code>~/.local/share/nexofs</code>.</li>
+        <li><strong>Logs:</strong> no journal do systemd do seu usuário (<code>journalctl --user -u nexofsd</code>). Podem conter nomes de arquivos e mensagens de erro; tokens são sempre mascarados.</li>
+        <li><strong>Pacote de diagnóstico:</strong> gerado só quando você pede, salvo em <code>~/.local/share/nexofs/diagnostics</code>. Reúne versão, sistema operacional, estado do serviço e contadores de sincronização, sem conteúdo de arquivos nem tokens. Nunca é enviado automaticamente: você decide se vai anexá-lo a um relato de problema.</li>
+      </ul>
+
+      <h2 id="compartilhamento">4. Compartilhamento</h2>
+      <p>O projeto NexoFS não recebe, não vende e não compartilha seus dados, porque eles nunca são enviados a servidores do projeto. As únicas conexões de rede do NexoFS vão direto ao provedor que você conectou:</p>
+      <ul>
+        <li><strong>Google:</strong> <code>accounts.google.com</code>, <code>oauth2.googleapis.com</code> e <code>www.googleapis.com</code>.</li>
+        <li><strong>Microsoft:</strong> <code>login.microsoftonline.com</code> e <code>graph.microsoft.com</code>.</li>
+      </ul>
+      <p>Não há telemetria, análise de uso, relatório automático de falhas nem publicidade. Os dados armazenados na sua conta de nuvem seguem as políticas do respectivo provedor: <a href="https://policies.google.com/privacy?hl=pt-BR" target="_blank" rel="noopener">Política de Privacidade do Google</a> e <a href="https://privacy.microsoft.com/pt-br/privacystatement" target="_blank" rel="noopener">Política de Privacidade da Microsoft</a>.</p>
+
+      <h2 id="google">5. Uso limitado dos dados do Google</h2>
+      <p>O uso e a transferência, pelo NexoFS, de informações recebidas das APIs do Google para qualquer outro aplicativo seguirão a <a href="https://developers.google.com/terms/api-services-user-data-policy" target="_blank" rel="noopener">Política de Dados do Usuário dos Serviços de API do Google</a>, incluindo os requisitos de Uso Limitado.</p>
+      <p><em>NexoFS's use and transfer to any other app of information received from Google APIs will adhere to the <a href="https://developers.google.com/terms/api-services-user-data-policy" target="_blank" rel="noopener">Google API Services User Data Policy</a>, including the Limited Use requirements.</em></p>
+      <p>Na prática, os dados das suas contas Google:</p>
+      <ul>
+        <li>são usados apenas para montar e sincronizar o seu Drive, funções que você vê e controla na interface;</li>
+        <li>não são transferidos a terceiros — só ao próprio Google, para executar as operações que você pede;</li>
+        <li>não são usados para publicidade nem vendidos;</li>
+        <li>não são usados para desenvolver, melhorar ou treinar modelos de inteligência artificial ou aprendizado de máquina;</li>
+        <li>não são lidos por nenhuma pessoa do projeto, porque nunca saem do seu computador.</li>
+      </ul>
+
+      <h2 id="exclusao">6. Retenção, exclusão e revogação</h2>
+      <ul>
+        <li>Os dados locais permanecem enquanto a conta estiver conectada ao NexoFS.</li>
+        <li><strong>Excluir conta</strong> na interface (ou <code>nexofs accounts-delete</code>) desmonta a conta e apaga o índice local, as operações pendentes, os conflitos registrados e o token de atualização do chaveiro. Os arquivos já sincronizados no disco e o cache de conteúdo não são apagados, porque são cópias suas. Para remover tudo, apague também a pasta da montagem e <code>~/.local/share/nexofs</code>.</li>
+        <li>Desinstalar o pacote não apaga <code>~/.local/share/nexofs</code>.</li>
+        <li>Você pode revogar o acesso do NexoFS a qualquer momento nas configurações da sua conta: <a href="https://myaccount.google.com/permissions" target="_blank" rel="noopener">Google</a>, <a href="https://account.live.com/consent/Manage" target="_blank" rel="noopener">conta Microsoft pessoal</a> ou <a href="https://myapps.microsoft.com" target="_blank" rel="noopener">conta Microsoft corporativa ou de estudante</a>. A revogação invalida os tokens na hora, e o NexoFS passa a pedir um novo login.</li>
+      </ul>
+
+      <h2 id="seguranca">7. Segurança</h2>
+      <ul>
+        <li>Todas as conexões com os provedores usam HTTPS (TLS).</li>
+        <li>O login usa OAuth 2.0 com PKCE no navegador do sistema. Durante o login, um servidor temporário em <code>localhost</code> recebe o retorno do navegador e é encerrado em seguida.</li>
+        <li>Os tokens ficam no chaveiro do sistema e são mascarados em qualquer log.</li>
+        <li>A interface e a CLI conversam com o serviço por um socket Unix acessível apenas ao seu usuário (permissão <code>0600</code>). Nada escuta na rede.</li>
+        <li>O código é aberto e pode ser auditado por qualquer pessoa.</li>
+      </ul>
+      <p>Nenhum sistema é perfeitamente seguro. Mantenha o sistema operacional e o NexoFS atualizados.</p>
+
+      <h2 id="direitos">8. Seus direitos (LGPD)</h2>
+      <p>Como o tratamento acontece no seu dispositivo e sob o seu controle, você exerce diretamente os direitos previstos no art. 18 da Lei nº 13.709/2018 (Lei Geral de Proteção de Dados): pode consultar, corrigir, exportar ou excluir os dados locais a qualquer momento, pelos meios descritos acima. O projeto não mantém cópia dos seus dados e, por isso, não tem como acessá-los, corrigi-los ou apagá-los por você. Para dados mantidos pelo Google ou pela Microsoft, procure diretamente esses provedores.</p>
+
+      <h2 id="site">9. Este site</h2>
+      <p>Este site é estático e hospedado no GitHub Pages. Ele não usa cookies, formulários nem ferramentas de análise. Ao acessá-lo, o GitHub pode registrar dados técnicos, como seu endereço IP, conforme a <a href="https://docs.github.com/pt/site-policy/privacy-policies/github-general-privacy-statement" target="_blank" rel="noopener">Declaração de Privacidade do GitHub</a>. As fontes tipográficas são carregadas do Google Fonts, que recebe seu endereço IP ao entregar os arquivos.</p>
+
+      <h2 id="alteracoes">10. Alterações e contato</h2>
+      <p>Mudanças nesta política são publicadas nesta página, com nova data de atualização; o histórico completo fica no <a href="https://github.com/jerthon/nexofs/commits/main/site/privacidade/index.html" target="_blank" rel="noopener">repositório</a>.</p>
+      <p>Dúvidas sobre esta política podem ser enviadas como <a href="https://github.com/jerthon/nexofs/issues" target="_blank" rel="noopener">issue no GitHub</a>. As issues são públicas: não inclua dados pessoais, tokens ou conteúdo de arquivos.</p>
+      <p>Veja também os <a href="../termos/index.html">Termos de Serviço</a>.</p>
+
+    </article>
+  </div>
+</section>
+
+<footer>
+  <div class="wrap">
+    <div class="fbrand">
+      <img src="../assets/Logo_NexoFS_sem_fundo_escuro.png" alt="NexoFS">
+      <span>© 2026 NexoFS · AGPL-3.0-or-later</span>
+    </div>
+    <div class="flinks">
+      <a href="https://github.com/jerthon/nexofs" target="_blank" rel="noopener">GitHub</a>
+      <a href="https://github.com/jerthon/nexofs/tree/main/docs/adr" target="_blank" rel="noopener">ADRs</a>
+      <a href="index.html">Privacidade</a>
+      <a href="../termos/index.html">Termos</a>
+    </div>
+  </div>
+</footer>
+
+</body>
+</html>

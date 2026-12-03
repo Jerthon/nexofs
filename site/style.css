@@ -391,6 +391,7 @@ footer .fbrand {
 footer .fbrand img { height: 18px; }
 footer .flinks {
   display: flex;
+  flex-wrap: wrap;
   gap: 22px;
 }
 footer .flinks a {
@@ -400,6 +401,39 @@ footer .flinks a {
 }
 footer .flinks a:hover { color: var(--text-dim); }
 
+/* Páginas de texto longo (privacidade, termos) */
+.legal { max-width: 760px; margin: 0 auto; }
+.legal .summary {
+  background: var(--bg-elev);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  padding: 18px 22px;
+  margin-bottom: 8px;
+}
+.legal .summary p { margin: 0; color: var(--text); }
+.legal h2 { font-size: 1.25rem; letter-spacing: -0.01em; margin: 44px 0 12px; scroll-margin-top: 90px; }
+.legal p, .legal li { color: var(--text-dim); font-size: 0.98rem; }
+.legal ul { padding-left: 1.25rem; }
+.legal li { margin: 6px 0; }
+.legal strong { color: var(--text); font-weight: 600; }
+.legal a { color: var(--accent-2); text-decoration: none; }
+.legal a:hover { text-decoration: underline; }
+.legal code {
+  font-family: var(--mono);
+  font-size: 0.86em;
+  background: var(--bg-elev-2);
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  padding: 1px 6px;
+}
+.legal .table-scroll { overflow-x: auto; margin: 14px 0 8px; }
+.legal table { width: 100%; min-width: 560px; border-collapse: collapse; font-size: 0.93rem; }
+.legal th, .legal td { text-align: left; vertical-align: top; padding: 10px 12px; border-bottom: 1px solid var(--border); color: var(--text-dim); }
+.legal th { color: var(--text); font-weight: 600; }
+.legal td code { white-space: nowrap; }
+.legal-toc { columns: 2; column-gap: 32px; padding-left: 1.25rem; margin: 20px 0 0; }
+.legal-toc li { margin: 0 0 6px; break-inside: avoid; }
+
 @media (max-width: 860px) {
   .grid { grid-template-columns: repeat(2, 1fr); }
   .principles { grid-template-columns: 1fr; }
@@ -408,4 +442,5 @@ footer .flinks a:hover { color: var(--text-dim); }
   .grid { grid-template-columns: 1fr; }
   .nav-links { display: none; }
   .hero { padding: 84px 0 64px; }
+  .legal-toc { columns: 1; }
 }

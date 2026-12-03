@@ -1,0 +1,134 @@
+<!doctype html>
+<html lang="pt-BR">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Termos de Serviço — NexoFS</title>
+<meta name="description" content="Condições de uso do NexoFS: software livre, sem garantias, sujeito aos termos dos provedores de nuvem que você conectar.">
+<link rel="icon" type="image/png" href="../assets/Logo_NexoFS_sem_fundo_quadrado.png">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&family=JetBrains+Mono:wght@400;500&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="../style.css">
+</head>
+<body>
+
+<nav class="nav">
+  <div class="wrap">
+    <a class="brand" href="../index.html">
+      <img src="../assets/Logo_NexoFS_sem_fundo_escuro.png" alt="NexoFS">
+    </a>
+    <div class="nav-links">
+      <a href="../index.html#recursos">Recursos</a>
+      <a href="../index.html#arquitetura">Arquitetura</a>
+      <a href="../index.html#instalar">Instalar</a>
+      <a href="https://github.com/jerthon/nexofs" target="_blank" rel="noopener">GitHub</a>
+    </div>
+    <a class="btn btn-primary" href="https://github.com/jerthon/nexofs" target="_blank" rel="noopener">Ver no GitHub</a>
+  </div>
+</nav>
+
+<header class="hero" style="padding: 72px 0 40px;">
+  <div class="wrap">
+    <div class="badge"><span class="dot"></span> Última atualização: 3 de dezembro de 2026</div>
+    <h1 style="font-size: clamp(2rem, 4vw, 3rem);">Termos de <span class="grad">Serviço</span></h1>
+    <p class="lead">As condições para usar o NexoFS com as suas contas de nuvem.</p>
+  </div>
+</header>
+
+<section class="section" style="border-top:none; padding-top:0;">
+  <div class="wrap">
+    <article class="legal">
+
+      <div class="summary">
+        <p><strong>Em resumo:</strong> o NexoFS é software livre, gratuito e fornecido sem garantias. Ele age diretamente sobre os arquivos das contas que você conectar, então mantenha backups. Ao usá-lo, você continua sujeito aos termos do Google e da Microsoft para essas contas.</p>
+      </div>
+
+      <ol class="legal-toc">
+        <li><a href="#aceitacao">Aceitação</a></li>
+        <li><a href="#licenca">Licença</a></li>
+        <li><a href="#servico">O que o NexoFS faz</a></li>
+        <li><a href="#terceiros">Contas de terceiros</a></li>
+        <li><a href="#uso">Uso aceitável</a></li>
+        <li><a href="#dados">Seus arquivos</a></li>
+        <li><a href="#garantias">Ausência de garantias</a></li>
+        <li><a href="#responsabilidade">Limitação de responsabilidade</a></li>
+        <li><a href="#suporte">Suporte e mudanças</a></li>
+        <li><a href="#encerramento">Encerramento</a></li>
+        <li><a href="#lei">Lei aplicável</a></li>
+        <li><a href="#alteracoes">Alterações e contato</a></li>
+      </ol>
+
+      <h2 id="aceitacao">1. Aceitação</h2>
+      <p>Ao instalar ou usar o NexoFS — o serviço <code>nexofsd</code>, a ferramenta de linha de comando <code>nexofs</code> e a interface gráfica —, você concorda com estes termos. Se não concordar, não use o software.</p>
+
+      <h2 id="licenca">2. Licença</h2>
+      <p>O NexoFS é distribuído sob a <a href="https://www.gnu.org/licenses/agpl-3.0.html" target="_blank" rel="noopener">GNU Affero General Public License, versão 3 ou posterior</a> (AGPL-3.0-or-later). A licença rege seus direitos de usar, estudar, copiar, modificar e redistribuir o código. Estes termos tratam do uso do software e dos serviços de terceiros que ele acessa, e não restringem nenhum direito concedido pela licença; em caso de conflito, prevalece a licença.</p>
+
+      <h2 id="servico">3. O que o NexoFS faz</h2>
+      <p>O NexoFS monta contas de armazenamento em nuvem como pastas locais no Linux e sincroniza as alterações nos dois sentidos. Ele funciona inteiramente no seu computador: o projeto não opera servidores intermediários e não recebe seus dados. Os detalhes estão na <a href="../privacidade/index.html">Política de Privacidade</a>.</p>
+
+      <h2 id="terceiros">4. Contas de terceiros</h2>
+      <ul>
+        <li>Para usar o NexoFS, você precisa de uma conta própria em um provedor compatível. Você é responsável por ela e por cumprir os termos do provedor: <a href="https://policies.google.com/terms?hl=pt-BR" target="_blank" rel="noopener">Termos de Serviço do Google</a> e <a href="https://www.microsoft.com/pt-br/servicesagreement" target="_blank" rel="noopener">Contrato de Serviços da Microsoft</a>.</li>
+        <li>Antes de conectar uma conta corporativa ou de estudante, confirme que a sua organização permite sincronizá-la com o seu computador.</li>
+        <li>O NexoFS é um projeto independente, não afiliado, patrocinado nem endossado pelo Google ou pela Microsoft. Google Drive é marca do Google LLC; OneDrive é marca da Microsoft Corporation.</li>
+        <li>As integrações dependem dos provedores, que podem mudar suas APIs, limitar cotas ou revogar o acesso do aplicativo. Nesses casos, uma integração pode ficar indisponível sem aviso prévio.</li>
+      </ul>
+
+      <h2 id="uso">5. Uso aceitável</h2>
+      <p>Você concorda em não usar o NexoFS para:</p>
+      <ul>
+        <li>violar leis ou direitos de terceiros, incluindo direitos autorais e de privacidade;</li>
+        <li>acessar contas ou dados sem autorização do titular;</li>
+        <li>contornar limites, cotas ou mecanismos de segurança dos provedores, ou sobrecarregar os serviços deles;</li>
+        <li>armazenar ou distribuir software malicioso ou conteúdo ilícito.</li>
+      </ul>
+
+      <h2 id="dados">6. Seus arquivos</h2>
+      <ul>
+        <li>O NexoFS age sobre os seus arquivos na nuvem: o que você cria, altera, move ou exclui na pasta montada é replicado na sua conta. Exclusões vão para a lixeira do provedor e seguem as regras de retenção dele.</li>
+        <li>Quando o mesmo arquivo muda no computador e na nuvem, o NexoFS preserva as duas versões e pede que você decida, em vez de descartar uma delas em silêncio.</li>
+        <li>Mesmo assim, falhas de software, de rede ou dos provedores podem causar perda ou corrupção de dados. <strong>Mantenha backups independentes dos arquivos importantes.</strong></li>
+      </ul>
+
+      <h2 id="garantias">7. Ausência de garantias</h2>
+      <p>O NexoFS é fornecido “no estado em que se encontra” (<em>as is</em>), sem garantias de qualquer tipo, expressas ou implícitas, incluindo garantias de adequação a uma finalidade específica, de funcionamento ininterrupto ou de ausência de erros, nos termos das seções 15 e 16 da AGPL-3.0.</p>
+
+      <h2 id="responsabilidade">8. Limitação de responsabilidade</h2>
+      <p>Na máxima extensão permitida pela legislação aplicável, os autores e contribuidores do NexoFS não respondem por danos diretos, indiretos, incidentais ou consequentes decorrentes do uso ou da impossibilidade de uso do software, incluindo perda de dados, lucros cessantes ou interrupção de atividades. Nada nestes termos exclui direitos que a lei garante e que não podem ser afastados por contrato.</p>
+
+      <h2 id="suporte">9. Suporte e mudanças</h2>
+      <p>O suporte é feito pela comunidade, sem prazo de resposta garantido, por meio das <a href="https://github.com/jerthon/nexofs/issues" target="_blank" rel="noopener">issues do GitHub</a>. O projeto pode alterar, suspender ou descontinuar funcionalidades ou versões a qualquer momento; as mudanças de cada versão ficam registradas nas <a href="https://github.com/jerthon/nexofs/releases" target="_blank" rel="noopener">notas de release</a>.</p>
+
+      <h2 id="encerramento">10. Encerramento</h2>
+      <p>Você pode parar de usar o NexoFS a qualquer momento: exclua as contas na interface, desinstale o pacote e, se quiser, revogue o acesso do NexoFS nas configurações da sua conta Google ou Microsoft. O passo a passo está na <a href="../privacidade/index.html#exclusao">Política de Privacidade</a>.</p>
+
+      <h2 id="lei">11. Lei aplicável</h2>
+      <p>Estes termos são regidos pelas leis da República Federativa do Brasil.</p>
+
+      <h2 id="alteracoes">12. Alterações e contato</h2>
+      <p>Estes termos podem ser atualizados. A versão vigente é sempre a publicada nesta página, com a data no topo, e o histórico completo fica no <a href="https://github.com/jerthon/nexofs/commits/main/site/termos/index.html" target="_blank" rel="noopener">repositório</a>. Continuar usando o NexoFS depois de uma alteração significa concordar com a nova versão.</p>
+      <p>Dúvidas podem ser enviadas como <a href="https://github.com/jerthon/nexofs/issues" target="_blank" rel="noopener">issue no GitHub</a>. As issues são públicas: não inclua dados pessoais, tokens ou conteúdo de arquivos.</p>
+
+    </article>
+  </div>
+</section>
+
+<footer>
+  <div class="wrap">
+    <div class="fbrand">
+      <img src="../assets/Logo_NexoFS_sem_fundo_escuro.png" alt="NexoFS">
+      <span>© 2026 NexoFS · AGPL-3.0-or-later</span>
+    </div>
+    <div class="flinks">
+      <a href="https://github.com/jerthon/nexofs" target="_blank" rel="noopener">GitHub</a>
+      <a href="https://github.com/jerthon/nexofs/tree/main/docs/adr" target="_blank" rel="noopener">ADRs</a>
+      <a href="../privacidade/index.html">Privacidade</a>
+      <a href="index.html">Termos</a>
+    </div>
+  </div>
+</footer>
+
+</body>
+</html>
