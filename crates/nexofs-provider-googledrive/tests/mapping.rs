@@ -7,13 +7,14 @@
 
 use nexofs_provider_googledrive::GoogleDriveConfig;
 
+/// Os testes deste arquivo rodam como threads do mesmo processo, e o ambiente
+/// é do processo: sem serializar, um teste apagava as variáveis enquanto o
+/// outro ainda as lia.
+static ENV_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
 #[test]
 fn config_from_env_reads_client_id_and_secret() {
-    // SAFETY: testes de crate rodam em processos separados por padrão do
-    // `cargo test` (cada teste roda como uma thread do mesmo processo, mas
-    // `env::set_var`/`remove_var` neste teste não são compartilhados com
-    // outros crates rodando em paralelo) — ainda assim, evitamos qualquer
-    // efeito colateral limpando as variáveis ao final.
+    let _env = ENV_LOCK.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
     std::env::set_var("NEXOFS_GOOGLEDRIVE_CLIENT_ID", "test-client-id");
     std::env::set_var("NEXOFS_GOOGLEDRIVE_CLIENT_SECRET", "test-client-secret");
 
@@ -28,6 +29,7 @@ fn config_from_env_reads_client_id_and_secret() {
 
 #[test]
 fn config_without_env_vars_is_not_configured() {
+    let _env = ENV_LOCK.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
     std::env::remove_var("NEXOFS_GOOGLEDRIVE_CLIENT_ID");
     std::env::remove_var("NEXOFS_GOOGLEDRIVE_CLIENT_SECRET");
 
