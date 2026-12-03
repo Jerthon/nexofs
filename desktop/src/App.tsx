@@ -138,8 +138,13 @@ function Modal({ title, onClose, children }: { title: string; onClose: () => voi
   const panelRef = useRef<HTMLDivElement>(null);
   const titleId = useId();
 
+  // Só na abertura: o pai re-renderiza a cada polling do serviço e recria
+  // `onClose`, o que roubava o foco do campo em digitação a cada 5 s.
   useEffect(() => {
     panelRef.current?.focus();
+  }, []);
+
+  useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.key === "Escape") onClose();
     };
@@ -1268,8 +1273,19 @@ function ServiceIndicator({ status, onClick }: { status: ServiceStatus | null; o
   );
 }
 
+/** Persistido porque a aba Serviço desmonta ao trocar de aba. */
+const SERVICE_LOG_CLEARED_AT_KEY = "nexofs.serviceLogClearedAt";
+
 function ServiceTab({ service }: { service: { data: ServiceStatus | null; error: string | null; reload: () => void } }) {
-  const logs = useApiList(api.serviceLogs, []);
+  const [logClearedAt, setLogClearedAt] = useState<number | null>(() => Number(localStorage.getItem(SERVICE_LOG_CLEARED_AT_KEY)) || null);
+  const fetchLogs = useCallback(() => api.serviceLogs(logClearedAt), [logClearedAt]);
+  const logs = useApiList(fetchLogs, []);
+
+  function clearLogs() {
+    const now = Date.now();
+    localStorage.setItem(SERVICE_LOG_CLEARED_AT_KEY, String(now));
+    setLogClearedAt(now);
+  }
   useEffect(() => {
     const timer = setInterval(logs.reload, SERVICE_POLL_MS);
     return () => clearInterval(timer);
@@ -1348,7 +1364,12 @@ function ServiceTab({ service }: { service: { data: ServiceStatus | null; error:
           )}
         </dl>
       )}
-      <h3 className="service-logs-title">Log recente do serviço</h3>
+      <div className="service-logs-header">
+        <h3 className="service-logs-title">Log recente do serviço</h3>
+        <button onClick={clearLogs} disabled={!logs.data?.length} title="Oculta as linhas atuais; novas linhas continuam aparecendo">
+          Limpar log
+        </button>
+      </div>
       {logs.error && <p className="error">{logs.error}</p>}
       <div className="service-logs">
         {!logs.loading && logs.data?.length === 0 && <p className="empty-row">Nenhuma linha de log.</p>}

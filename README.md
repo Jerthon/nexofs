@@ -84,6 +84,8 @@ export NEXOFS_GOOGLEDRIVE_CLIENT_SECRET="..."
 cargo build --release -p nexofsd
 ```
 
+Vale também para o `rpmbuild`/`dpkg-buildpackage` local: exporte as variáveis antes de empacotar. Nos instaladores publicados pelo workflow de release, elas vêm dos *secrets* do repositório `NEXOFS_GOOGLEDRIVE_CLIENT_ID` e `NEXOFS_GOOGLEDRIVE_CLIENT_SECRET` — sem eles, o pacote sai com o Google Drive desabilitado e "Adicionar conta" recusa o provedor antes de abrir o navegador.
+
 As mesmas variáveis também funcionam em tempo de *execução* como override (útil para quem quiser usar seu próprio projeto Google Cloud sem recompilar). Detalhes em [ADR-015](docs/adr/0015-google-drive-como-segundo-provedor.md).
 
 ## Uso

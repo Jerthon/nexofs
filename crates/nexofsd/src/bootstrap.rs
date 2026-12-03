@@ -43,9 +43,8 @@ pub fn build_onedrive_provider() -> Arc<OneDriveProvider> {
 /// aqui sem ser a própria conta Google Cloud de quem publica o NexoFS).
 /// `NEXOFS_GOOGLEDRIVE_CLIENT_ID` é portanto obrigatória — sem ela,
 /// `build_googledrive_provider` ainda constrói o provider (para
-/// `descriptor()`/testes funcionarem), mas `build_authorization_url`
-/// produziria uma URL com `client_id` vazio, que o Google rejeita cedo,
-/// com uma mensagem clara.
+/// `descriptor()`/testes funcionarem), mas `interactive_login` recusa o
+/// login via `ensure_configured` antes de abrir o navegador.
 pub fn build_googledrive_provider() -> Arc<GoogleDriveProvider> {
     let config = nexofs_provider_googledrive::GoogleDriveConfig::from_env();
     Arc::new(GoogleDriveProvider::new(config))
@@ -132,6 +131,7 @@ pub async fn try_refresh_session(
 /// sistema (NFR-SEC-001) — usado tanto para a primeira conta quanto para
 /// adicionar contas seguintes (`NEXOFS_ADD_ACCOUNT=1`), de qualquer provedor.
 pub async fn interactive_login(provider: &dyn CloudProvider) -> anyhow::Result<AuthenticatedAccount> {
+    provider.ensure_configured()?;
     let listener = LoopbackListener::bind().await?;
     let redirect_uri = listener.redirect_uri();
     let verifier = PkceVerifier::generate();

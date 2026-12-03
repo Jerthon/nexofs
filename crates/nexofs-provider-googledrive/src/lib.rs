@@ -255,6 +255,16 @@ impl CloudProvider for GoogleDriveProvider {
         }
     }
 
+    fn ensure_configured(&self) -> ProviderResult<()> {
+        if self.config.is_configured() {
+            return Ok(());
+        }
+        Err(ProviderError::new(
+            ProviderErrorKind::Permanent,
+            "Google Drive não está configurado nesta instalação — o NexoFS foi compilado sem NEXOFS_GOOGLEDRIVE_CLIENT_ID/NEXOFS_GOOGLEDRIVE_CLIENT_SECRET (defina-as no build ou no ambiente do serviço nexofsd)",
+        ))
+    }
+
     fn build_authorization_url(&self, redirect_uri: &str, state: &str, pkce_challenge: &str) -> String {
         let mut url = Url::parse(self.config.authorize_endpoint()).expect("authorize_endpoint sempre produz uma URL válida");
         url.query_pairs_mut()
@@ -276,12 +286,7 @@ impl CloudProvider for GoogleDriveProvider {
     }
 
     async fn authenticate(&self, request: AuthenticationRequest) -> ProviderResult<AuthenticatedAccount> {
-        if !self.config.is_configured() {
-            return Err(ProviderError::new(
-                ProviderErrorKind::Permanent,
-                "Google Drive não está configurado — defina NEXOFS_GOOGLEDRIVE_CLIENT_ID e NEXOFS_GOOGLEDRIVE_CLIENT_SECRET (veja a documentação para registrar um projeto no Google Cloud Console)",
-            ));
-        }
+        self.ensure_configured()?;
         let params = [
             ("client_id", self.config.client_id.as_str()),
             ("client_secret", self.config.client_secret.as_str()),

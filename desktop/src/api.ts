@@ -152,6 +152,6 @@ export const api = {
   refreshNamespace: (namespaceId: string) => invoke("refresh_namespace", { namespaceId }),
   syncNow: (namespaceId: string) => invoke("sync_now", { namespaceId }),
   serviceStatus: () => invoke<ServiceStatus>("get_service_status"),
-  serviceLogs: () => invoke<string[]>("get_service_logs"),
+  serviceLogs: (sinceUnixMs: number | null) => invoke<string[]>("get_service_logs", { sinceUnixMs }),
   controlService: (action: ServiceAction) => invoke("control_service", { action }),
 };

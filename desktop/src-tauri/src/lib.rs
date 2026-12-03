@@ -226,7 +226,7 @@ impl ServiceAction {
 /// Sem shell: argumentos fixos passados direto ao processo. `spawn_blocking`
 /// porque `start`/`restart` só retornam quando o daemon avisa que montou
 /// (`Type=notify`) ou desiste — pode levar vários segundos.
-async fn run_system_command(program: &'static str, args: Vec<&'static str>) -> Result<String, String> {
+async fn run_system_command<S: AsRef<std::ffi::OsStr> + Send + 'static>(program: &'static str, args: Vec<S>) -> Result<String, String> {
     let output = tauri::async_runtime::spawn_blocking(move || std::process::Command::new(program).args(&args).output())
         .await
         .map_err(|err| err.to_string())?
@@ -260,13 +260,18 @@ async fn get_service_status() -> Result<Value, String> {
     Ok(Value::Object(properties))
 }
 
+/// "Limpar" na UI só esconde o que veio antes de `since_unix_ms`: apagar de
+/// fato exigiria `journalctl --vacuum`, que descarta o journal do usuário
+/// inteiro — não só o desta unidade.
 #[tauri::command]
-async fn get_service_logs() -> Result<Vec<String>, String> {
-    let stdout = run_system_command(
-        "journalctl",
-        vec!["--user", "--unit", SERVICE_UNIT, "--lines", "100", "--no-pager", "--output", "short-iso", "--no-hostname", "--quiet"],
-    )
-    .await?;
+async fn get_service_logs(since_unix_ms: Option<u64>) -> Result<Vec<String>, String> {
+    let mut args: Vec<String> = ["--user", "--unit", SERVICE_UNIT, "--lines", "100", "--no-pager", "--output", "short-iso", "--no-hostname", "--quiet"]
+        .map(String::from)
+        .to_vec();
+    if let Some(ms) = since_unix_ms {
+        args.push(format!("--since=@{}.{:03}", ms / 1000, ms % 1000));
+    }
+    let stdout = run_system_command("journalctl", args).await?;
     Ok(stdout.lines().map(str::to_string).collect())
 }
 

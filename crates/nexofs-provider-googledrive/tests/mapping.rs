@@ -34,3 +34,14 @@ fn config_without_env_vars_is_not_configured() {
     let config = GoogleDriveConfig::from_env();
     assert!(!config.is_configured());
 }
+
+#[test]
+fn unconfigured_provider_refuses_login_before_opening_the_browser() {
+    use nexofs_provider_api::CloudProvider;
+
+    let provider = nexofs_provider_googledrive::GoogleDriveProvider::new(GoogleDriveConfig::default());
+    assert!(provider.ensure_configured().is_err());
+
+    let configured = GoogleDriveConfig { client_id: "id".into(), client_secret: "secret".into(), ..Default::default() };
+    assert!(nexofs_provider_googledrive::GoogleDriveProvider::new(configured).ensure_configured().is_ok());
+}

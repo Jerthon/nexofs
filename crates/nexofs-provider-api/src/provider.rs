@@ -22,6 +22,12 @@ pub struct ProviderDescriptor {
 pub trait CloudProvider: Send + Sync {
     fn descriptor(&self) -> ProviderDescriptor;
 
+    /// Chamado antes de abrir o navegador: sem as credenciais do app, o
+    /// usuário só descobriria o problema na página de erro do provedor.
+    fn ensure_configured(&self) -> ProviderResult<()> {
+        Ok(())
+    }
+
     /// Monta a URL de autorização (endpoint + client_id + escopos são
     /// específicos do provedor); `state` e `pkce_challenge` vêm do fluxo
     /// genérico em `nexofs-auth`, que também abre o navegador e escuta o
