@@ -343,6 +343,9 @@ impl SyncCore {
 
         let priority = OperationClass::InteractiveMetadata.default_priority();
         let mut page_token: Option<String> = None;
+        let mut untracked = false;
+        let mut listed_remote_ids = std::collections::HashSet::new();
+        let mut pending_remote_ids: Option<std::collections::HashSet<String>> = None;
         loop {
             let account = self.account_ctx.read().await.clone();
             let namespace_remote_id = self.ctx.namespace_remote_id.clone();
@@ -350,7 +353,7 @@ impl SyncCore {
             let request_page_token = page_token.clone();
             let provider = self.provider.clone();
 
-            let page = self
+            let result = self
                 .execute_governed(self.rate_scope(OperationClass::InteractiveMetadata), priority, move || async move {
                     provider
                         .list_children(ListChildrenRequest {
@@ -361,9 +364,33 @@ impl SyncCore {
                         })
                         .await
                 })
-                .await?;
+                .await;
+            let page = match result {
+                Ok(page) => page,
+                // Offline (ou sem acesso), a listagem anterior ainda é o melhor
+                // que há: falhar aqui faria `ls` dar erro numa pasta já
+                // conhecida. Renovar o prazo evita esperar um timeout de rede a
+                // cada acesso enquanto a conexão não volta.
+                Err(err) if self.has_expired_untracked_listing(parent_item_id).await? => {
+                    tracing::debug!(%err, item_id = %parent_item_id, "releitura falhou — mantendo a listagem anterior");
+                    self.mark_children_loaded(parent_item_id, true).await?;
+                    return Ok(());
+                }
+                Err(err) => return Err(err.into()),
+            };
 
+            untracked |= page.needs_revalidation;
+            if untracked && pending_remote_ids.is_none() {
+                pending_remote_ids = Some(self.remote_ids_with_pending_operations().await?);
+            }
             for remote_item in page.items {
+                listed_remote_ids.insert(remote_item.remote_item_id.0.clone());
+                // Numa releitura, o estado da nuvem ainda não inclui um rename
+                // ou move local na fila (ex.: offline) e o desfaria. A próxima
+                // releitura, com a operação já enviada, traz o estado certo.
+                if pending_remote_ids.as_ref().is_some_and(|pending| pending.contains(remote_item.remote_item_id.as_ref())) {
+                    continue;
+                }
                 self.upsert_item(parent_item_id, remote_item).await?;
             }
 
@@ -373,7 +400,13 @@ impl SyncCore {
             }
         }
 
-        self.mark_children_loaded(parent_item_id).await?;
+        // Sem delta para esta pasta, sumir da listagem é o único sinal de que
+        // um item foi apagado ou movido para fora dela.
+        if let Some(pending_remote_ids) = pending_remote_ids {
+            listed_remote_ids.extend(pending_remote_ids);
+            self.tombstone_children_missing_from(parent_item_id, listed_remote_ids).await?;
+        }
+        self.mark_children_loaded(parent_item_id, untracked).await?;
         self.event_bus.publish(crate::events::SyncEvent::FolderListed {
             namespace_id: self.ctx.namespace_id,
             item_id: parent_item_id,
@@ -490,11 +523,69 @@ impl SyncCore {
         Ok(())
     }
 
-    async fn mark_children_loaded(&self, item_id: ItemId) -> Result<(), SyncError> {
+    async fn mark_children_loaded(&self, item_id: ItemId, untracked: bool) -> Result<(), SyncError> {
         let id_s = item_id.to_string();
+        let state = if untracked { "LOADED_UNTRACKED" } else { "LOADED" };
+        let now = now_unix();
         self.store
-            .write(move |tx| tx.execute("UPDATE items SET children_state = 'LOADED' WHERE item_id = ?1", [id_s]))
+            .write(move |tx| {
+                tx.execute(
+                    "UPDATE items SET children_state = ?2, children_listed_at = ?3 WHERE item_id = ?1",
+                    params![id_s, state, now],
+                )
+            })
             .await?;
+        Ok(())
+    }
+
+    async fn has_expired_untracked_listing(&self, item_id: ItemId) -> Result<bool, SyncError> {
+        let id_s = item_id.to_string();
+        Ok(self
+            .store
+            .read(move |conn| {
+                conn.query_row("SELECT children_state = 'LOADED_UNTRACKED' FROM items WHERE item_id = ?1", [id_s], |row| row.get(0))
+                    .optional()
+            })
+            .await?
+            .unwrap_or(false))
+    }
+
+    async fn remote_ids_with_pending_operations(&self) -> Result<std::collections::HashSet<String>, SyncError> {
+        let namespace_id_s = self.ctx.namespace_id.to_string();
+        Ok(self
+            .store
+            .read(move |conn| {
+                let mut stmt = conn.prepare(
+                    "SELECT items.remote_item_id FROM operations JOIN items ON items.item_id = operations.item_id \
+                     WHERE operations.state IN ('PENDING', 'RUNNING', 'WAITING_RETRY', 'WAITING_NETWORK', 'WAITING_AUTHENTICATION', 'BLOCKED_BY_CONFLICT') \
+                     AND operations.namespace_id = ?1 AND items.remote_item_id IS NOT NULL",
+                )?;
+                let rows = stmt.query_map([namespace_id_s], |row| row.get(0))?;
+                rows.collect()
+            })
+            .await?)
+    }
+
+    async fn tombstone_children_missing_from(
+        &self,
+        parent_item_id: ItemId,
+        listed_remote_ids: std::collections::HashSet<String>,
+    ) -> Result<(), SyncError> {
+        let namespace_id_s = self.ctx.namespace_id.to_string();
+        let parent_id_s = parent_item_id.to_string();
+        let known: Vec<String> = self
+            .store
+            .read(move |conn| {
+                let mut stmt = conn.prepare(
+                    "SELECT remote_item_id FROM items WHERE namespace_id = ?1 AND parent_item_id = ?2 AND remote_item_id IS NOT NULL AND remote_state <> 'DELETED'",
+                )?;
+                let rows = stmt.query_map(params![namespace_id_s, parent_id_s], |row| row.get(0))?;
+                rows.collect()
+            })
+            .await?;
+        for remote_item_id in known.into_iter().filter(|id| !listed_remote_ids.contains(id)) {
+            self.tombstone_item(RemoteItemId::from(remote_item_id)).await?;
+        }
         Ok(())
     }
 

@@ -50,6 +50,11 @@ pub struct RemoteNamespace {
 pub struct RemotePage<T> {
     pub items: Vec<T>,
     pub next_page_token: Option<String>,
+    /// `true` quando `list_changes` não acompanha estes itens (ex.: pasta de
+    /// um grupo alcançada por um atalho no OneDrive): o núcleo relista a
+    /// pasta de tempos em tempos em vez de esperar o delta.
+    #[serde(default)]
+    pub needs_revalidation: bool,
 }
 
 /// Cursor opaco — DEVE ser persistido exatamente como recebido, nunca

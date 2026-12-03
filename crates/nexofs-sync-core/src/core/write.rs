@@ -7,7 +7,7 @@ use crate::model::item_kind_to_sql;
 use crate::queries::{now_unix, parse_item_id};
 use nexofs_api_governor::OperationClass;
 use nexofs_domain::states::{OperationType, SyncDisposition};
-use nexofs_domain::ItemId;
+use nexofs_domain::{ItemId, RemoteItemId};
 use nexofs_provider_api::ItemKind;
 use rusqlite::{params, OptionalExtension};
 use std::path::PathBuf;
@@ -412,6 +412,24 @@ impl SyncCore {
         Ok(())
     }
 
+    /// Pasta remota onde um item criado em `item_id` iria parar: o próprio
+    /// item se já existe na nuvem, senão o ancestral mais próximo que existe.
+    /// `None` é a raiz do namespace.
+    async fn nearest_remote_folder(&self, mut item_id: ItemId) -> Result<Option<RemoteItemId>, SyncError> {
+        let root = self.bootstrap_root().await?;
+        while item_id != root {
+            let item = self.get_item(item_id).await?.ok_or(SyncError::NotFound)?;
+            if let Some(remote_item_id) = item.remote_item_id {
+                return Ok(Some(RemoteItemId::from(remote_item_id)));
+            }
+            match item.parent_item_id {
+                Some(parent_item_id) => item_id = parent_item_id,
+                None => break,
+            }
+        }
+        Ok(None)
+    }
+
     /// `rename` (inclui mover entre diretórios). Aplica a mudança no índice
     /// local de imediato — a aplicação chamadora não espera confirmação
     /// remota — e enfileira `RenameItem`/`MoveItem` para um item já
@@ -427,6 +445,15 @@ impl SyncCore {
         new_name: &str,
     ) -> Result<(), SyncError> {
         let item = self.lookup_child(old_parent_item_id, old_name).await?.ok_or(SyncError::NotFound)?;
+
+        // Antes de mexer no índice: aceitar aqui um move que o provedor depois
+        // recusa deixaria o item num lugar local que não existe na nuvem.
+        if let Some(remote_item_id) = &item.remote_item_id {
+            let destination = self.nearest_remote_folder(new_parent_item_id).await?;
+            if !self.provider.can_move(&self.ctx.namespace_remote_id, &RemoteItemId::from(remote_item_id.clone()), destination.as_ref()) {
+                return Err(SyncError::CrossDevice);
+            }
+        }
 
         self.ensure_children_loaded(new_parent_item_id).await?;
         if let Some(existing) = self.lookup_child(new_parent_item_id, new_name).await? {

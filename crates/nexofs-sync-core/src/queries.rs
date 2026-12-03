@@ -9,6 +9,10 @@ pub(crate) fn now_unix() -> i64 {
         .as_secs() as i64
 }
 
+/// Por quanto tempo a listagem de uma pasta que o delta não acompanha
+/// continua valendo. Passado isso, o próximo acesso relista a pasta.
+pub(crate) const UNTRACKED_CHILDREN_TTL_SECS: i64 = 300;
+
 pub(crate) fn parse_item_id(s: &str) -> ItemId {
     ItemId(uuid::Uuid::parse_str(s).expect("item_id armazenado é sempre um UUID válido gerado por nós"))
 }
@@ -54,7 +58,7 @@ pub(crate) fn row_to_operation(row: &Row<'_>) -> rusqlite::Result<QueuedOperatio
 /// de quem usa isto DEVEM ser qualificadas como `items.<coluna>` — o nome é
 /// ambíguo entre as duas tabelas depois do `JOIN`.
 pub(crate) const ITEM_COLUMNS: &str = "items.item_id, items.remote_item_id, items.parent_item_id, items.name, items.item_type, \
-     COALESCE(local_states.local_size_bytes, items.size_bytes), items.remote_version, items.children_state, items.remote_modified_at, local_states.sync_state, items.source_layer";
+     COALESCE(local_states.local_size_bytes, items.size_bytes), items.remote_version, items.children_state, items.remote_modified_at, local_states.sync_state, items.source_layer, items.children_listed_at";
 
 pub(crate) const FROM_ITEMS: &str = "items LEFT JOIN local_states ON local_states.item_id = items.item_id";
 
@@ -75,6 +79,12 @@ pub(crate) fn row_to_item(row: &Row<'_>) -> rusqlite::Result<IndexedItem> {
     let remote_modified_at: Option<i64> = row.get(8)?;
     let sync_state: Option<String> = row.get(9)?;
     let source_layer: String = row.get(10)?;
+    let children_listed_at: Option<i64> = row.get(11)?;
+    let children_loaded = match children_state.as_str() {
+        "LOADED" => true,
+        "LOADED_UNTRACKED" => children_listed_at.is_some_and(|at| now_unix() - at < UNTRACKED_CHILDREN_TTL_SECS),
+        _ => false,
+    };
 
     Ok(IndexedItem {
         item_id: parse_item_id(&item_id),
@@ -84,7 +94,7 @@ pub(crate) fn row_to_item(row: &Row<'_>) -> rusqlite::Result<IndexedItem> {
         kind: item_kind_from_sql(&item_type),
         size_bytes: size_bytes.max(0) as u64,
         remote_version,
-        children_loaded: children_state == "LOADED",
+        children_loaded,
         remote_modified_at_unix: remote_modified_at,
         sync_state,
         source_layer,

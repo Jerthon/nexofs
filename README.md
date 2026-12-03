@@ -96,6 +96,15 @@ Abra "NexoFS" no menu de aplicativos, clique em **+ Adicionar conta**, escolha o
 
 Se o login de uma conta expirar ou for revogado, o serviço continua no ar e a conta aparece como **Requer login**: use **Entrar novamente** no menu dela e faça login com a mesma conta. A conta volta a montar no mesmo lugar.
 
+No OneDrive, as pastas de grupos e sites adicionadas com **Adicionar atalho a Meus arquivos** aparecem como pastas comuns. O OneDrive não avisa mudanças feitas lá dentro, então o NexoFS relê uma pasta dessas quando você a abre e a última leitura tem mais de 5 minutos. Algumas operações se comportam de forma diferente:
+
+- Apagar arquivos dentro do atalho apaga para todo o grupo, como no OneDrive web. Eles vão para a lixeira do site no SharePoint.
+- Para tirar um atalho da sua conta, use **Remover atalho** no OneDrive web. Apagar a pasta localmente (`rm -r` ou esvaziar a lixeira depois de mover o atalho para ela) apaga primeiro o conteúdo do grupo, arquivo por arquivo.
+- Renomear o atalho ou movê-lo dentro do seu OneDrive mexe só no atalho.
+- Mover algo entre o seu OneDrive e uma pasta de atalho vira cópia + exclusão: o sistema de arquivos responde `EXDEV`, e o `mv` e os gerenciadores de arquivos fazem isso sozinhos.
+
+Para acessar essas pastas, o NexoFS pede a permissão `Files.ReadWrite.All`. Contas conectadas antes dessa mudança aparecem como **Requer login** uma vez, para autorizar a permissão nova.
+
 ### CLI
 
 ```bash

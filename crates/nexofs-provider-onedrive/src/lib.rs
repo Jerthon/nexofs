@@ -7,6 +7,7 @@
 mod config;
 mod dto;
 mod graph_error;
+mod item_ref;
 mod mapping;
 
 pub use config::{OneDriveConfig, TenantHint};
@@ -15,7 +16,8 @@ use async_trait::async_trait;
 use dto::{GraphChildrenPage, GraphDeltaPage, GraphDrive, GraphDriveItem, GraphUploadSession, GraphUser, TokenResponse};
 use futures_util::TryStreamExt;
 use graph_error::{ensure_success, map_transport_error};
-use mapping::map_drive_item;
+use item_ref::ItemRef;
+use mapping::{map_drive_item, DriveContext};
 use nexofs_domain::{ProviderId, RemoteItemId, SecretToken};
 use nexofs_provider_api::*;
 use percent_encoding::{utf8_percent_encode, NON_ALPHANUMERIC};
@@ -29,6 +31,10 @@ const SIMPLE_UPLOAD_LIMIT_BYTES: u64 = 4 * 1024 * 1024;
 /// (exigência do Graph); 10 MiB equilibra número de requisições contra
 /// quanto se perde ao reenviar um bloco após uma falha de rede.
 const RESUMABLE_CHUNK_SIZE_BYTES: u64 = 10 * 1024 * 1024;
+/// Sem este `Prefer`, o Graph omite de `/children` os atalhos "Adicionar
+/// atalho a Meus arquivos" do OneDrive for Business. Num tenant real, a raiz
+/// voltou com 66 itens sem o cabeçalho e 70 com ele (os 4 atalhos).
+const INCLUDE_SHORTCUTS: &str = "Include-Feature=AddToOneDrive";
 
 pub struct OneDriveProvider {
     http: Client,
@@ -118,13 +124,20 @@ impl OneDriveProvider {
         url: &str,
         token: &SecretToken,
     ) -> ProviderResult<T> {
-        let response = self
-            .http
-            .get(url)
-            .bearer_auth(token.expose())
-            .send()
-            .await
-            .map_err(map_transport_error)?;
+        self.send_get(self.http.get(url), token).await
+    }
+
+    /// GET de `/children` e `/delta`, que precisam de `INCLUDE_SHORTCUTS`.
+    async fn get_listing<T: serde::de::DeserializeOwned>(&self, url: &str, token: &SecretToken) -> ProviderResult<T> {
+        self.send_get(self.http.get(url).header("Prefer", INCLUDE_SHORTCUTS), token).await
+    }
+
+    async fn send_get<T: serde::de::DeserializeOwned>(
+        &self,
+        request: reqwest::RequestBuilder,
+        token: &SecretToken,
+    ) -> ProviderResult<T> {
+        let response = request.bearer_auth(token.expose()).send().await.map_err(map_transport_error)?;
         let response = ensure_success(response).await?;
         response.json::<T>().await.map_err(map_transport_error)
     }
@@ -135,12 +148,12 @@ impl OneDriveProvider {
     async fn find_child_by_name(
         &self,
         drive: &str,
-        parent: Option<&RemoteItemId>,
+        parent: Option<&str>,
         name: &str,
         token: &SecretToken,
     ) -> ProviderResult<Option<GraphDriveItem>> {
-        let url = self.children_url(drive, parent.map(|p| p.as_ref()));
-        let page: GraphChildrenPage = self.get_json(&url, token).await?;
+        let url = self.children_url(drive, parent);
+        let page: GraphChildrenPage = self.get_listing(&url, token).await?;
         Ok(page.value.into_iter().find(|item| item.name.as_deref() == Some(name)))
     }
 
@@ -151,19 +164,16 @@ impl OneDriveProvider {
     #[allow(clippy::too_many_arguments)]
     async fn create_upload_session(
         &self,
-        namespace_remote_id: &str,
-        parent_remote_item_id: Option<&RemoteItemId>,
+        drive: &str,
+        parent: Option<&str>,
         name: &str,
         base_remote_version: &Option<String>,
         token: &SecretToken,
     ) -> ProviderResult<String> {
         let encoded_name = Self::encode_name(name);
-        let url = match parent_remote_item_id {
-            Some(parent) => format!(
-                "{GRAPH_BASE}/drives/{namespace_remote_id}/items/{}:/{encoded_name}:/createUploadSession",
-                parent.as_ref()
-            ),
-            None => format!("{GRAPH_BASE}/drives/{namespace_remote_id}/root:/{encoded_name}:/createUploadSession"),
+        let url = match parent {
+            Some(parent) => format!("{GRAPH_BASE}/drives/{drive}/items/{parent}:/{encoded_name}:/createUploadSession"),
+            None => format!("{GRAPH_BASE}/drives/{drive}/root:/{encoded_name}:/createUploadSession"),
         };
         let conflict_behavior = if base_remote_version.is_some() { "replace" } else { "fail" };
         let body = serde_json::json!({
@@ -211,12 +221,11 @@ impl OneDriveProvider {
             resumable_session_token,
         } = request;
 
+        let (drive, parent) = parent_target(&namespace_remote_id, parent_remote_item_id.as_ref());
+        let context = DriveContext::of(&namespace_remote_id, drive);
         let upload_url = match resumable_session_token {
             Some(token) => token,
-            None => {
-                self.create_upload_session(&namespace_remote_id, parent_remote_item_id.as_ref(), &name, &base_remote_version, &account.access_token)
-                    .await?
-            }
+            None => self.create_upload_session(drive, parent, &name, &base_remote_version, &account.access_token).await?,
         };
 
         let total = size_bytes;
@@ -244,12 +253,24 @@ impl OneDriveProvider {
             if offset >= total {
                 let item: GraphDriveItem = response.json().await.map_err(map_transport_error)?;
                 return Ok(UploadResult {
-                    item: map_drive_item(item),
+                    item: map_drive_item(item, context),
                     resumable_session_token: None,
                 });
             }
             // Resposta intermediária (202, sem DriveItem) — só o bloco final
             // retorna o item criado/atualizado.
+        }
+    }
+}
+
+/// Drive e pasta onde criar ou listar filhos. `None` como pasta é a raiz do
+/// drive do usuário (a raiz sintética do NexoFS não tem id remoto).
+fn parent_target<'a>(own_drive: &'a str, parent: Option<&'a RemoteItemId>) -> (&'a str, Option<&'a str>) {
+    match parent {
+        None => (own_drive, None),
+        Some(id) => {
+            let target = ItemRef::parse(own_drive, id.as_ref()).target;
+            (target.drive, Some(target.item))
         }
     }
 }
@@ -280,6 +301,11 @@ impl CloudProvider for OneDriveProvider {
                 max_path_bytes: Some(400),
             },
         }
+    }
+
+    fn can_move(&self, namespace_remote_id: &str, item: &RemoteItemId, new_parent: Option<&RemoteItemId>) -> bool {
+        let entry = ItemRef::parse(namespace_remote_id, item.as_ref()).entry;
+        parent_target(namespace_remote_id, new_parent).0 == entry.drive
     }
 
     fn build_authorization_url(&self, redirect_uri: &str, state: &str, pkce_challenge: &str) -> String {
@@ -441,16 +467,34 @@ impl CloudProvider for OneDriveProvider {
         &self,
         request: ListChildrenRequest,
     ) -> ProviderResult<RemotePage<RemoteItem>> {
+        let own_drive = request.namespace_remote_id.as_str();
+        let (drive, parent) = parent_target(own_drive, request.parent_remote_item_id.as_ref());
         let url = match &request.page_token {
             Some(next_link) => next_link.clone(),
-            None => self.children_url(
-                &request.namespace_remote_id,
-                request.parent_remote_item_id.as_ref().map(|id| id.as_ref()),
-            ),
+            None => self.children_url(drive, parent),
         };
 
-        let page: GraphChildrenPage = self.get_json(&url, &request.account.access_token).await?;
-        let root_id = self.resolve_root_id(&request.namespace_remote_id, &request.account.access_token).await?;
+        let page: GraphChildrenPage = self.get_listing(&url, &request.account.access_token).await?;
+        if drive != own_drive {
+            return Ok(RemotePage {
+                items: page
+                    .value
+                    .into_iter()
+                    // Atalho guardado dentro da pasta de outra pessoa: o id não
+                    // tem como apontar a entrada dele, e "remover o atalho"
+                    // apagaria a pasta compartilhada. Melhor não mostrar.
+                    .filter(|item| item.remote_item.is_none())
+                    .map(|item| map_drive_item(item, DriveContext::Foreign(drive)))
+                    .collect(),
+                next_page_token: page.next_link,
+                // O `/delta` acompanha só o drive do usuário, e o delta de uma
+                // pasta qualquer da biblioteca do grupo voltou 403 no tenant
+                // testado.
+                needs_revalidation: true,
+            });
+        }
+
+        let root_id = self.resolve_root_id(own_drive, &request.account.access_token).await?;
         Ok(RemotePage {
             items: page
                 .value
@@ -459,22 +503,28 @@ impl CloudProvider for OneDriveProvider {
                 // deveria aparecer como filho de nada, mas se aparecer
                 // nunca deve ser indexado como um item comum.
                 .filter(|item| item.id != root_id)
-                .map(map_drive_item)
+                .map(|item| map_drive_item(item, DriveContext::Own))
                 .map(|item| Self::normalize_top_level(item, &root_id))
                 .collect(),
             next_page_token: page.next_link,
+            // Atalhos novos ou removidos não chegam pelo `/delta`; o OneDrive
+            // web sempre os cria na raiz, então reler só ela já basta.
+            needs_revalidation: parent.is_none(),
         })
     }
 
     async fn get_item(&self, request: GetItemRequest) -> ProviderResult<Option<RemoteItem>> {
-        let url = self.item_url(&request.namespace_remote_id, request.remote_item_id.as_ref());
+        let own_drive = request.namespace_remote_id.as_str();
+        let entry = ItemRef::parse(own_drive, request.remote_item_id.as_ref()).entry;
+        let url = self.item_url(entry.drive, entry.item);
         match self
             .get_json::<GraphDriveItem>(&url, &request.account.access_token)
             .await
         {
+            Ok(item) if entry.drive != own_drive => Ok(Some(map_drive_item(item, DriveContext::Foreign(entry.drive)))),
             Ok(item) => {
-                let root_id = self.resolve_root_id(&request.namespace_remote_id, &request.account.access_token).await?;
-                Ok(Some(Self::normalize_top_level(map_drive_item(item), &root_id)))
+                let root_id = self.resolve_root_id(own_drive, &request.account.access_token).await?;
+                Ok(Some(Self::normalize_top_level(map_drive_item(item, DriveContext::Own), &root_id)))
             }
             Err(e) if e.kind == ProviderErrorKind::NotFound => Ok(None),
             Err(e) => Err(e),
@@ -492,7 +542,7 @@ impl CloudProvider for OneDriveProvider {
                 "{GRAPH_BASE}/drives/{}/root/delta(token='latest')",
                 request.namespace_remote_id
             );
-            let page: GraphDeltaPage = self.get_json(&url, &request.account.access_token).await?;
+            let page: GraphDeltaPage = self.get_listing(&url, &request.account.access_token).await?;
             let delta_link = page.delta_link.ok_or_else(|| {
                 ProviderError::new(
                     ProviderErrorKind::CorruptResponse,
@@ -512,7 +562,7 @@ impl CloudProvider for OneDriveProvider {
 
     async fn list_changes(&self, request: ListChangesRequest) -> ProviderResult<ChangePage> {
         let page: GraphDeltaPage = self
-            .get_json(&request.cursor.0, &request.account.access_token)
+            .get_listing(&request.cursor.0, &request.account.access_token)
             .await?;
         let root_id = self.resolve_root_id(&request.namespace_remote_id, &request.account.access_token).await?;
 
@@ -539,7 +589,7 @@ impl CloudProvider for OneDriveProvider {
                         remote_item_id: RemoteItemId::from(item.id),
                     }
                 } else {
-                    RemoteChange::Upserted(Self::normalize_top_level(map_drive_item(item), &root_id))
+                    RemoteChange::Upserted(Self::normalize_top_level(map_drive_item(item, DriveContext::Own), &root_id))
                 }
             })
             .collect();
@@ -563,7 +613,8 @@ impl CloudProvider for OneDriveProvider {
     }
 
     async fn open_download(&self, request: DownloadRequest) -> ProviderResult<DownloadHandle> {
-        let url = self.content_by_id_url(&request.namespace_remote_id, request.remote_item_id.as_ref());
+        let target = ItemRef::parse(&request.namespace_remote_id, request.remote_item_id.as_ref()).target;
+        let url = self.content_by_id_url(target.drive, target.item);
         let mut builder = self.http.get(&url).bearer_auth(request.account.access_token.expose());
         if let Some(range) = request.range {
             builder = builder.header(reqwest::header::RANGE, format!("bytes={}-{}", range.start, range.end));
@@ -598,22 +649,13 @@ impl CloudProvider for OneDriveProvider {
             .await
             .map_err(|e| ProviderError::new(ProviderErrorKind::Network, e.to_string()))?;
 
-        let existing = self
-            .find_child_by_name(
-                &request.namespace_remote_id,
-                request.parent_remote_item_id.as_ref(),
-                &request.name,
-                &request.account.access_token,
-            )
-            .await?;
+        let (drive, parent) = parent_target(&request.namespace_remote_id, request.parent_remote_item_id.as_ref());
+        let context = DriveContext::of(&request.namespace_remote_id, drive);
+        let existing = self.find_child_by_name(drive, parent, &request.name, &request.account.access_token).await?;
 
         let url = match &existing {
-            Some(item) => self.content_by_id_url(&request.namespace_remote_id, &item.id),
-            None => self.content_by_name_url(
-                &request.namespace_remote_id,
-                request.parent_remote_item_id.as_ref().map(|id| id.as_ref()),
-                &request.name,
-            ),
+            Some(item) => self.content_by_id_url(drive, &item.id),
+            None => self.content_by_name_url(drive, parent, &request.name),
         };
 
         // Bug real de produção: um arquivo de 0 bytes voltava "411 Length
@@ -639,7 +681,7 @@ impl CloudProvider for OneDriveProvider {
         let item: GraphDriveItem = response.json().await.map_err(map_transport_error)?;
 
         Ok(UploadResult {
-            item: map_drive_item(item),
+            item: map_drive_item(item, context),
             resumable_session_token: None,
         })
     }
@@ -648,10 +690,8 @@ impl CloudProvider for OneDriveProvider {
         &self,
         request: CreateDirectoryRequest,
     ) -> ProviderResult<RemoteItem> {
-        let url = self.children_url(
-            &request.namespace_remote_id,
-            request.parent_remote_item_id.as_ref().map(|id| id.as_ref()),
-        );
+        let (drive, parent) = parent_target(&request.namespace_remote_id, request.parent_remote_item_id.as_ref());
+        let url = self.children_url(drive, parent);
         let body = serde_json::json!({
             "name": request.name,
             "folder": {},
@@ -668,11 +708,22 @@ impl CloudProvider for OneDriveProvider {
             .map_err(map_transport_error)?;
         let response = ensure_success(response).await?;
         let item: GraphDriveItem = response.json().await.map_err(map_transport_error)?;
-        Ok(map_drive_item(item))
+        Ok(map_drive_item(item, DriveContext::of(&request.namespace_remote_id, drive)))
     }
 
     async fn move_item(&self, request: MoveItemRequest) -> ProviderResult<RemoteItem> {
-        let url = self.item_url(&request.namespace_remote_id, request.remote_item_id.as_ref());
+        let own_drive = request.namespace_remote_id.as_str();
+        let entry = ItemRef::parse(own_drive, request.remote_item_id.as_ref()).entry;
+        let (destination_drive, destination) = parent_target(own_drive, request.new_parent_remote_item_id.as_ref());
+        // Mudar de drive exigiria copiar e apagar: um PATCH em `parentReference`
+        // só move dentro do mesmo drive.
+        if destination_drive != entry.drive {
+            return Err(ProviderError::new(
+                ProviderErrorKind::UnsupportedOperation,
+                "mover itens entre o seu OneDrive e uma pasta compartilhada (atalho) ainda não é suportado — copie e apague o original",
+            ));
+        }
+        let url = self.item_url(entry.drive, entry.item);
         let mut body = serde_json::Map::new();
         // Bug real de produção: quando o destino é a raiz sintética,
         // `new_parent_remote_item_id` é `None` por convenção (a raiz não
@@ -686,9 +737,9 @@ impl CloudProvider for OneDriveProvider {
         // drive quando não há um id de pasta-pai para usar.
         body.insert(
             "parentReference".to_string(),
-            match &request.new_parent_remote_item_id {
-                Some(new_parent) => serde_json::json!({ "id": new_parent.as_ref() }),
-                None => serde_json::json!({ "path": format!("/drives/{}/root:", request.namespace_remote_id) }),
+            match destination {
+                Some(new_parent) => serde_json::json!({ "id": new_parent }),
+                None => serde_json::json!({ "path": format!("/drives/{own_drive}/root:") }),
             },
         );
         if let Some(new_name) = &request.new_name {
@@ -707,11 +758,14 @@ impl CloudProvider for OneDriveProvider {
         let response = builder.send().await.map_err(map_transport_error)?;
         let response = ensure_success(response).await?;
         let item: GraphDriveItem = response.json().await.map_err(map_transport_error)?;
-        Ok(map_drive_item(item))
+        Ok(map_drive_item(item, DriveContext::of(own_drive, entry.drive)))
     }
 
     async fn delete_item(&self, request: DeleteItemRequest) -> ProviderResult<()> {
-        let url = self.item_url(&request.namespace_remote_id, request.remote_item_id.as_ref());
+        // Num atalho, `entry` é a entrada no drive do usuário: apagar a pasta
+        // do atalho remove só o atalho, como no OneDrive web.
+        let entry = ItemRef::parse(&request.namespace_remote_id, request.remote_item_id.as_ref()).entry;
+        let url = self.item_url(entry.drive, entry.item);
         let mut builder = self
             .http
             .request(Method::DELETE, &url)
@@ -728,11 +782,9 @@ impl CloudProvider for OneDriveProvider {
         // Documentado publicamente apenas para OneDrive for Business/
         // SharePoint — contas pessoais tendem a receber `UnsupportedOperation`
         // aqui, o que a normalização de erro já expõe corretamente.
-        let url = format!(
-            "{GRAPH_BASE}/drives/{}/items/{}/restore",
-            request.namespace_remote_id,
-            request.remote_item_id.as_ref()
-        );
+        let own_drive = request.namespace_remote_id.as_str();
+        let entry = ItemRef::parse(own_drive, request.remote_item_id.as_ref()).entry;
+        let url = format!("{GRAPH_BASE}/drives/{}/items/{}/restore", entry.drive, entry.item);
         let response = self
             .http
             .post(&url)
@@ -743,6 +795,40 @@ impl CloudProvider for OneDriveProvider {
             .map_err(map_transport_error)?;
         let response = ensure_success(response).await?;
         let item: GraphDriveItem = response.json().await.map_err(map_transport_error)?;
-        Ok(map_drive_item(item))
+        Ok(map_drive_item(item, DriveContext::of(own_drive, entry.drive)))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::item_ref::{foreign_id, shortcut_id};
+
+    fn provider() -> OneDriveProvider {
+        OneDriveProvider::new(OneDriveConfig::from_env_or_defaults("client-id"))
+    }
+
+    fn id(value: String) -> RemoteItemId {
+        RemoteItemId::from(value)
+    }
+
+    #[test]
+    fn moves_stay_inside_one_drive_and_never_cross_into_a_group_folder() {
+        let provider = provider();
+        let shortcut = id(shortcut_id("01ATALHO", "b!grupo", "01ALVO"));
+        let inside_group = id(foreign_id("b!grupo", "01PASTA"));
+        let own_file = id("01MEU".to_string());
+
+        // Dentro do mesmo drive: PATCH resolve.
+        assert!(provider.can_move("meu-drive", &own_file, None));
+        assert!(provider.can_move("meu-drive", &id(foreign_id("b!grupo", "01ARQ")), Some(&shortcut)));
+        assert!(provider.can_move("meu-drive", &id(foreign_id("b!grupo", "01ARQ")), Some(&inside_group)));
+        // O atalho em si é uma entrada do drive do usuário.
+        assert!(provider.can_move("meu-drive", &shortcut, Some(&own_file)));
+
+        // Entre drives: o núcleo devolve EXDEV e o `mv` copia e apaga.
+        assert!(!provider.can_move("meu-drive", &own_file, Some(&shortcut)));
+        assert!(!provider.can_move("meu-drive", &id(foreign_id("b!grupo", "01ARQ")), None));
+        assert!(!provider.can_move("meu-drive", &shortcut, Some(&inside_group)));
     }
 }

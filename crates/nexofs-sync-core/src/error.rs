@@ -23,6 +23,8 @@ pub enum SyncError {
     NotADirectory,
     #[error("é um diretório")]
     IsADirectory,
+    #[error("o provedor não move itens entre estas pastas (é preciso copiar e apagar)")]
+    CrossDevice,
     #[error("erro de I/O: {0}")]
     Io(#[from] std::io::Error),
 }

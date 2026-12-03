@@ -379,6 +379,7 @@ impl CloudProvider for GoogleDriveProvider {
         Ok(RemotePage {
             items: page.files.into_iter().map(map_file).map(|item| Self::normalize_top_level(item, &root_id)).collect(),
             next_page_token: page.next_page_token,
+            needs_revalidation: false,
         })
     }
 

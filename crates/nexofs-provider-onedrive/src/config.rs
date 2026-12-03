@@ -59,7 +59,10 @@ impl OneDriveConfig {
             tenant,
             scopes: vec![
                 "offline_access".to_string(),
-                "Files.ReadWrite".to_string(),
+                // `.All`: sem ele a Microsoft nega (403) o acesso às pastas de
+                // grupos e sites adicionadas como atalho em "Meus arquivos". É
+                // delegada: só alcança o que o próprio usuário já pode abrir.
+                "Files.ReadWrite.All".to_string(),
                 "User.Read".to_string(),
             ],
         }

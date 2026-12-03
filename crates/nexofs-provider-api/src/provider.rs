@@ -5,7 +5,7 @@ use crate::errors::ProviderResult;
 use crate::model::{ChangePage, RemoteItem, RemoteNamespace, RemotePage};
 use crate::requests::*;
 use crate::secret::SecretToken;
-use nexofs_domain::ProviderId;
+use nexofs_domain::{ProviderId, RemoteItemId};
 
 #[derive(Debug, Clone)]
 pub struct ProviderDescriptor {
@@ -26,6 +26,14 @@ pub trait CloudProvider: Send + Sync {
     /// usuário só descobriria o problema na página de erro do provedor.
     fn ensure_configured(&self) -> ProviderResult<()> {
         Ok(())
+    }
+
+    /// `false` quando levar `item` para dentro de `new_parent` (`None` = raiz)
+    /// exigiria copiar e apagar no provedor, como entre o drive do usuário e
+    /// a pasta de um grupo no OneDrive. O núcleo recusa esse rename com
+    /// `EXDEV`, e `mv`/gerenciadores de arquivos copiam e apagam sozinhos.
+    fn can_move(&self, _namespace_remote_id: &str, _item: &RemoteItemId, _new_parent: Option<&RemoteItemId>) -> bool {
+        true
     }
 
     /// Monta a URL de autorização (endpoint + client_id + escopos são

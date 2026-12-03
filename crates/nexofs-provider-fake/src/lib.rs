@@ -53,6 +53,8 @@ struct NamespaceState {
     items: HashMap<String, FakeItem>,
     change_log: Vec<RemoteChange>,
     next_id: u64,
+    /// Pastas cujas listagens pedem revalidação (ver `exclude_from_changes`).
+    untracked_parents: std::collections::HashSet<String>,
 }
 
 /// Provider em memória. Uma instância representa um único "tenant" simulado;
@@ -79,6 +81,19 @@ impl FakeProvider {
             .get(namespace_remote_id)
             .map(|ns| ns.change_log.len())
             .unwrap_or(0)
+    }
+
+    /// Simula uma pasta que `list_changes` não acompanha, como o conteúdo de
+    /// um atalho do OneDrive: as listagens dela pedem revalidação. Os testes
+    /// que usam isto não aplicam o `change_log`.
+    pub fn exclude_from_changes(&self, namespace_remote_id: &str, parent_remote_item_id: &str) {
+        self.state
+            .lock()
+            .unwrap()
+            .entry(namespace_remote_id.to_string())
+            .or_default()
+            .untracked_parents
+            .insert(parent_remote_item_id.to_string());
     }
 
     fn check_version(
@@ -183,8 +198,8 @@ impl CloudProvider for FakeProvider {
     ) -> ProviderResult<RemotePage<RemoteItem>> {
         let state = self.state.lock().unwrap();
         let parent = request.parent_remote_item_id.map(|id| id.0);
-        let items = state
-            .get(&request.namespace_remote_id)
+        let ns = state.get(&request.namespace_remote_id);
+        let items = ns
             .map(|ns| {
                 ns.items
                     .values()
@@ -193,9 +208,14 @@ impl CloudProvider for FakeProvider {
                     .collect()
             })
             .unwrap_or_default();
+        let needs_revalidation = match (ns, &parent) {
+            (Some(ns), Some(parent)) => ns.untracked_parents.contains(parent),
+            _ => false,
+        };
         Ok(RemotePage {
             items,
             next_page_token: None,
+            needs_revalidation,
         })
     }
 

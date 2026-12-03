@@ -144,6 +144,7 @@ impl NexoFsFilesystem {
             SyncError::NotEmpty => libc::ENOTEMPTY,
             SyncError::NotADirectory => libc::ENOTDIR,
             SyncError::IsADirectory => EISDIR,
+            SyncError::CrossDevice => libc::EXDEV,
             // FR-OFF-004: um placeholder sem rede para hidratar não pode
             // virar `EIO` — a aplicação (e o usuário) leria isso como disco/
             // arquivo corrompido, quando na verdade é só falta de

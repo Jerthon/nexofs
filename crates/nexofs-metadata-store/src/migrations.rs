@@ -21,6 +21,10 @@ const MIGRATIONS: &[Migration] = &[
         version: 2,
         sql: include_str!("../../../migrations/0002_fk_child_indexes.sql"),
     },
+    Migration {
+        version: 3,
+        sql: include_str!("../../../migrations/0003_untracked_children.sql"),
+    },
 ];
 
 pub fn run(conn: &mut Connection) -> rusqlite::Result<()> {

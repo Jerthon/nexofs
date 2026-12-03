@@ -58,6 +58,19 @@ pub struct GraphDeletedFacet {
 #[derive(Debug, Deserialize)]
 pub struct GraphParentReference {
     pub id: Option<String>,
+    #[serde(rename = "driveId")]
+    pub drive_id: Option<String>,
+}
+
+/// Faceta de um atalho "Adicionar atalho a Meus arquivos": a entrada no
+/// drive do usuário não tem `folder`/`file` próprios. A pasta de verdade
+/// mora em outro drive (biblioteca de um site do SharePoint ou do Teams).
+#[derive(Debug, Deserialize)]
+pub struct GraphRemoteItem {
+    pub id: String,
+    #[serde(rename = "parentReference")]
+    pub parent_reference: Option<GraphParentReference>,
+    pub folder: Option<GraphFolderFacet>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -93,6 +106,8 @@ pub struct GraphDriveItem {
     /// reparentando todo item de nível superior descoberto depois (que
     /// sempre reporta este objeto como pai) para dentro dele.
     pub root: Option<serde_json::Value>,
+    #[serde(rename = "remoteItem")]
+    pub remote_item: Option<GraphRemoteItem>,
 }
 
 #[derive(Debug, Deserialize)]
