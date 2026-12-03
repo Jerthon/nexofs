@@ -31,11 +31,14 @@ impl ScopeState {
                 limit,
                 waiters: PriorityQueue::new(),
             }),
-            // Capacidade de rajada = limite de concorrência; taxa sustentada
-            // conservadora de metade disso por segundo — evita que o token
-            // bucket seja mais permissivo que o próprio limite de
-            // concorrência seria sozinho (SPEC §7.8 valores são o teto).
-            token_bucket: TokenBucket::new(limit.max(1) as u32, (limit.max(1) as f64) / 2.0),
+            // Taxa sustentada de 5×limite por segundo: o que o limite de
+            // concorrência (SPEC §7.8, o teto) já permite com chamadas de
+            // 200 ms. O bucket só segura rajadas de respostas mais rápidas
+            // que isso; 429 continua com o circuit breaker e o Retry-After.
+            // Com a taxa antiga (limite/2 por segundo), abrir uma pasta no
+            // Dolphin, que lista cada subpasta para contar os itens, levava
+            // 1 s por subpasta. A rajada cobre uma pasta com as subpastas.
+            token_bucket: TokenBucket::new(limit.max(1) as u32 * 10, limit.max(1) as f64 * 5.0),
             circuit: CircuitBreaker::new(),
         }
     }

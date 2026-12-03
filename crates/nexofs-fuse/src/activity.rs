@@ -85,6 +85,42 @@ fn is_background_indexer(name: &str) -> bool {
     KNOWN_BACKGROUND_INDEXERS.iter().any(|known| name.eq_ignore_ascii_case(known))
 }
 
+/// Geradores de miniatura e extratores de conteúdo leem arquivos por conta
+/// própria assim que uma pasta aparece na tela. Baixar cada um deles para
+/// isso custa a banda e o disco de baixar a pasta inteira (no KDE, até das
+/// subpastas, para a miniatura da pasta). Usa a linha de comando e não o
+/// `comm`: o worker de miniaturas do KDE é um `kioworker` genérico com o
+/// plugin `thumbnail.so` no argumento, e o FUSE entrega o id da thread, cujo
+/// `comm` pode ser o nome de qualquer thread.
+pub fn reads_content_in_background(pid: u32) -> bool {
+    let Ok(cmdline) = std::fs::read(format!("/proc/{pid}/cmdline")) else {
+        return false;
+    };
+    let args: Vec<String> = cmdline
+        .split(|byte| *byte == 0)
+        .filter(|arg| !arg.is_empty())
+        .map(|arg| String::from_utf8_lossy(arg).into_owned())
+        .collect();
+    is_background_content_reader(&args)
+}
+
+fn is_background_content_reader(args: &[String]) -> bool {
+    let basename = |arg: &String| arg.rsplit('/').next().unwrap_or_default().to_ascii_lowercase();
+    let Some(program) = args.first().map(basename) else {
+        return false;
+    };
+    if program.contains("thumbnail") {
+        return true;
+    }
+    if program.starts_with("kioworker") || program.starts_with("kioslave") {
+        return args.iter().skip(1).map(basename).any(|arg| arg.starts_with("thumbnail"));
+    }
+    program == "tumblerd"
+        || program == "baloo_file_extractor"
+        || program.starts_with("tracker-extract")
+        || program.starts_with("localsearch-extractor")
+}
+
 pub fn cached_policy() -> ActivityPolicy {
     static POLICY: OnceLock<ActivityPolicy> = OnceLock::new();
     *POLICY.get_or_init(ActivityPolicy::from_env)
@@ -110,6 +146,38 @@ mod tests {
         // O processo de teste atual (ex.: o binário de testes do cargo) não
         // está nas listas conhecidas — deve ser tratado como interativo.
         assert!(is_interactive(std::process::id(), ActivityPolicy::BrowserAware));
+    }
+
+    fn args(line: &str) -> Vec<String> {
+        line.split(' ').map(str::to_string).collect()
+    }
+
+    #[test]
+    fn thumbnailers_and_content_extractors_read_in_background() {
+        for line in [
+            "/usr/libexec/kf6/kioworker /usr/lib64/qt6/plugins/kf6/kio/thumbnail.so thumbnail local:/run/user/1000/dolphin.socket",
+            "/usr/bin/gdk-pixbuf-thumbnailer -s 256 /home/u/a.png /tmp/out.png",
+            "/usr/bin/totem-video-thumbnailer -s 256 /home/u/a.mp4 /tmp/out.png",
+            "/usr/lib/tumbler-1/tumblerd",
+            "/usr/libexec/baloo_file_extractor",
+            "/usr/libexec/tracker-extract-3",
+            "/usr/libexec/localsearch-extractor-3",
+        ] {
+            assert!(is_background_content_reader(&args(line)), "{line}");
+        }
+    }
+
+    #[test]
+    fn people_opening_files_are_never_mistaken_for_thumbnailers() {
+        for line in [
+            "/usr/bin/dolphin",
+            "/usr/libexec/kf6/kioworker /usr/lib64/qt6/plugins/kf6/kio/file.so file local:/run/user/1000/dolphin.socket",
+            "/usr/bin/okular /home/u/Onedrive/thumbnail-guide.pdf",
+            "/usr/bin/cp /home/u/Onedrive/a.mp4 /tmp",
+        ] {
+            assert!(!is_background_content_reader(&args(line)), "{line}");
+        }
+        assert!(!is_background_content_reader(&[]));
     }
 
     #[test]

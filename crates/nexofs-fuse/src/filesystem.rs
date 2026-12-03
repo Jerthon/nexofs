@@ -21,9 +21,18 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 const ATTR_TTL: Duration = Duration::from_secs(5);
 const ROOT_INODE: u64 = 1;
 
+/// A sessão do `fuser` atende uma requisição por vez. O que pode esperar a
+/// rede (listar uma pasta ainda não carregada, baixar um arquivo) roda numa
+/// task e responde ao kernel quando termina: ao abrir uma pasta, o
+/// gerenciador de arquivos lê vários arquivos para gerar miniaturas, e cada
+/// download travava a navegação no resto da montagem até acabar.
 pub struct NexoFsFilesystem {
-    core: Arc<SyncCore>,
+    shared: Arc<Shared>,
     rt: tokio::runtime::Handle,
+}
+
+struct Shared {
+    core: Arc<SyncCore>,
     root_item_id: ItemId,
     provider_id: ProviderId,
     account_id: AccountId,
@@ -63,9 +72,8 @@ impl NexoFsFilesystem {
         let mut inode_to_item = HashMap::new();
         inode_to_item.insert(ROOT_INODE, root_item_id);
 
-        Self {
+        let shared = Shared {
             core,
-            rt,
             root_item_id,
             provider_id,
             account_id,
@@ -79,9 +87,31 @@ impl NexoFsFilesystem {
             open_files: Mutex::new(HashMap::new()),
             open_dirs: Mutex::new(HashMap::new()),
             next_fh: AtomicU64::new(1),
-        }
+        };
+        Self { shared: Arc::new(shared), rt }
     }
 
+    /// Corpo comum de `unlink`/`rmdir` — só muda o `ItemKind` esperado, que
+    /// decide se um alvo do tipo errado vira `ENOTDIR` ou `EISDIR` em vez de
+    /// apagar o que não devia.
+    fn remove_item(&mut self, parent: u64, name: &OsStr, kind: ItemKind, reply: ReplyEmpty) {
+        let Some(parent_item_id) = self.shared.resolve_inode(parent) else {
+            reply.error(ENOENT);
+            return;
+        };
+        let Some(name_str) = name.to_str() else {
+            reply.error(ENOENT);
+            return;
+        };
+
+        match self.rt.block_on(self.shared.core.delete_local_item(parent_item_id, name_str, kind)) {
+            Ok(()) => reply.ok(),
+            Err(err) => reply.error(errno_for(&err)),
+        }
+    }
+}
+
+impl Shared {
     fn resolve_inode(&self, ino: u64) -> Option<ItemId> {
         self.inode_to_item.lock().expect("lock síncrono").get(&ino).copied()
     }
@@ -136,83 +166,70 @@ impl NexoFsFilesystem {
             flags: 0,
         }
     }
+}
 
-    fn errno_for(err: &SyncError) -> i32 {
-        match err {
-            SyncError::NotFound => ENOENT,
-            SyncError::AlreadyExists => libc::EEXIST,
-            SyncError::NotEmpty => libc::ENOTEMPTY,
-            SyncError::NotADirectory => libc::ENOTDIR,
-            SyncError::IsADirectory => EISDIR,
-            SyncError::CrossDevice => libc::EXDEV,
-            // FR-OFF-004: um placeholder sem rede para hidratar não pode
-            // virar `EIO` — a aplicação (e o usuário) leria isso como disco/
-            // arquivo corrompido, quando na verdade é só falta de
-            // conectividade. `ENETUNREACH` é o mesmo sinal que sistemas de
-            // arquivo de rede (NFS, sshfs) já usam para essa distinção.
-            SyncError::Provider(provider_err) if matches!(provider_err.kind, ProviderErrorKind::Network | ProviderErrorKind::Timeout) => {
-                libc::ENETUNREACH
-            }
-            _ => EIO,
+fn errno_for(err: &SyncError) -> i32 {
+    match err {
+        SyncError::NotFound => ENOENT,
+        SyncError::AlreadyExists => libc::EEXIST,
+        SyncError::NotEmpty => libc::ENOTEMPTY,
+        SyncError::NotADirectory => libc::ENOTDIR,
+        SyncError::IsADirectory => EISDIR,
+        SyncError::CrossDevice => libc::EXDEV,
+        // FR-OFF-004: um placeholder sem rede para hidratar não pode
+        // virar `EIO` — a aplicação (e o usuário) leria isso como disco/
+        // arquivo corrompido, quando na verdade é só falta de
+        // conectividade. `ENETUNREACH` é o mesmo sinal que sistemas de
+        // arquivo de rede (NFS, sshfs) já usam para essa distinção.
+        SyncError::Provider(provider_err) if matches!(provider_err.kind, ProviderErrorKind::Network | ProviderErrorKind::Timeout) => {
+            libc::ENETUNREACH
         }
-    }
-
-    /// Corpo comum de `unlink`/`rmdir` — só muda o `ItemKind` esperado, que
-    /// decide se um alvo do tipo errado vira `ENOTDIR` ou `EISDIR` em vez de
-    /// apagar o que não devia.
-    fn remove_item(&mut self, parent: u64, name: &OsStr, kind: ItemKind, reply: ReplyEmpty) {
-        let Some(parent_item_id) = self.resolve_inode(parent) else {
-            reply.error(ENOENT);
-            return;
-        };
-        let Some(name_str) = name.to_str() else {
-            reply.error(ENOENT);
-            return;
-        };
-
-        match self.rt.block_on(self.core.delete_local_item(parent_item_id, name_str, kind)) {
-            Ok(()) => reply.ok(),
-            Err(err) => reply.error(Self::errno_for(&err)),
-        }
+        _ => EIO,
     }
 }
 
 impl Filesystem for NexoFsFilesystem {
     fn lookup(&mut self, _req: &Request<'_>, parent: u64, name: &OsStr, reply: ReplyEntry) {
-        let Some(parent_item_id) = self.resolve_inode(parent) else {
+        let Some(parent_item_id) = self.shared.resolve_inode(parent) else {
             reply.error(ENOENT);
             return;
         };
-        let Some(name) = name.to_str() else {
+        let Some(name) = name.to_str().map(str::to_string) else {
             reply.error(ENOENT);
             return;
         };
 
-        match self.rt.block_on(self.core.lookup_child(parent_item_id, name)) {
-            Ok(Some(item)) => {
-                let inode = self.inode_for(&item);
-                self.register_inode(inode, item.item_id);
-                reply.entry(&ATTR_TTL, &self.file_attr(inode, &item), 0);
+        let shared = self.shared.clone();
+        self.rt.spawn(async move {
+            match shared.core.lookup_child(parent_item_id, &name).await {
+                Ok(Some(item)) => {
+                    let inode = shared.inode_for(&item);
+                    shared.register_inode(inode, item.item_id);
+                    reply.entry(&ATTR_TTL, &shared.file_attr(inode, &item), 0);
+                }
+                Ok(None) => reply.error(ENOENT),
+                Err(err) => {
+                    tracing::warn!(?err, name, "lookup falhou");
+                    reply.error(errno_for(&err));
+                }
             }
-            Ok(None) => reply.error(ENOENT),
-            Err(err) => {
-                tracing::warn!(?err, name, "lookup falhou");
-                reply.error(Self::errno_for(&err));
-            }
-        }
+        });
     }
 
     fn getattr(&mut self, _req: &Request<'_>, ino: u64, reply: ReplyAttr) {
-        let Some(item_id) = self.resolve_inode(ino) else {
+        let Some(item_id) = self.shared.resolve_inode(ino) else {
             reply.error(ENOENT);
             return;
         };
 
-        match self.rt.block_on(self.core.get_item(item_id)) {
-            Ok(Some(item)) => reply.attr(&ATTR_TTL, &self.file_attr(ino, &item)),
-            Ok(None) => reply.error(ENOENT),
-            Err(err) => reply.error(Self::errno_for(&err)),
-        }
+        let shared = self.shared.clone();
+        self.rt.spawn(async move {
+            match shared.core.get_item(item_id).await {
+                Ok(Some(item)) => reply.attr(&ATTR_TTL, &shared.file_attr(ino, &item)),
+                Ok(None) => reply.error(ENOENT),
+                Err(err) => reply.error(errno_for(&err)),
+            }
+        });
     }
 
     fn setattr(
@@ -233,7 +250,7 @@ impl Filesystem for NexoFsFilesystem {
         _flags: Option<u32>,
         reply: ReplyAttr,
     ) {
-        let Some(item_id) = self.resolve_inode(ino) else {
+        let Some(item_id) = self.shared.resolve_inode(ino) else {
             reply.error(ENOENT);
             return;
         };
@@ -245,39 +262,39 @@ impl Filesystem for NexoFsFilesystem {
         // privilegiado) — a chamada só não falha, para não quebrar
         // ferramentas que os definem incidentalmente (ex.: `cp -p`, `touch`).
         if let Some(size) = size {
-            if let Err(err) = self.rt.block_on(self.core.truncate_local(item_id, size)) {
-                reply.error(Self::errno_for(&err));
+            if let Err(err) = self.rt.block_on(self.shared.core.truncate_local(item_id, size)) {
+                reply.error(errno_for(&err));
                 return;
             }
         }
 
-        match self.rt.block_on(self.core.get_item(item_id)) {
-            Ok(Some(item)) => reply.attr(&ATTR_TTL, &self.file_attr(ino, &item)),
+        match self.rt.block_on(self.shared.core.get_item(item_id)) {
+            Ok(Some(item)) => reply.attr(&ATTR_TTL, &self.shared.file_attr(ino, &item)),
             Ok(None) => reply.error(ENOENT),
-            Err(err) => reply.error(Self::errno_for(&err)),
+            Err(err) => reply.error(errno_for(&err)),
         }
     }
 
     fn opendir(&mut self, req: &Request<'_>, ino: u64, _flags: i32, reply: ReplyOpen) {
-        if let Some(item_id) = self.resolve_inode(ino) {
+        if let Some(item_id) = self.shared.resolve_inode(ino) {
             let interactive = crate::activity::is_interactive(req.pid(), crate::activity::cached_policy());
-            self.core.mark_directory_active(item_id, interactive);
+            self.shared.core.mark_directory_active(item_id, interactive);
         }
         // T6-02: aloca um `fh` de verdade (em vez do `0` fixo de antes) para
         // `readdir` poder cachear a listagem por sessão de abertura — `0`
         // compartilhado por toda e qualquer pasta aberta ao mesmo tempo não
         // dava numa chave utilizável para isso.
-        let fh = self.next_fh.fetch_add(1, Ordering::SeqCst);
+        let fh = self.shared.next_fh.fetch_add(1, Ordering::SeqCst);
         reply.opened(fh, 0);
     }
 
     fn releasedir(&mut self, _req: &Request<'_>, _ino: u64, fh: u64, _flags: i32, reply: ReplyEmpty) {
-        self.open_dirs.lock().expect("lock síncrono").remove(&fh);
+        self.shared.open_dirs.lock().expect("lock síncrono").remove(&fh);
         reply.ok();
     }
 
     fn readdir(&mut self, req: &Request<'_>, ino: u64, fh: u64, offset: i64, mut reply: ReplyDirectory) {
-        let Some(item_id) = self.resolve_inode(ino) else {
+        let Some(item_id) = self.shared.resolve_inode(ino) else {
             reply.error(ENOENT);
             return;
         };
@@ -287,46 +304,50 @@ impl Filesystem for NexoFsFilesystem {
         // em várias chamadas de `readdir`, retomando do `offset` devolvido)
         // reaproveitam o mesmo vetor já montado, em vez de reconsultar o
         // índice inteiro de novo a cada uma.
-        if !self.open_dirs.lock().expect("lock síncrono").contains_key(&fh) {
-            let interactive = crate::activity::is_interactive(req.pid(), crate::activity::cached_policy());
-            self.core.mark_directory_active(item_id, interactive);
+        let pid = req.pid();
+        let shared = self.shared.clone();
+        self.rt.spawn(async move {
+            if !shared.open_dirs.lock().expect("lock síncrono").contains_key(&fh) {
+                let interactive = crate::activity::is_interactive(pid, crate::activity::cached_policy());
+                shared.core.mark_directory_active(item_id, interactive);
 
-            let children = match self.rt.block_on(self.core.list_children(item_id)) {
-                Ok(children) => children,
-                Err(err) => {
-                    reply.error(Self::errno_for(&err));
-                    return;
-                }
-            };
-
-            let mut entries: Vec<(u64, FileType, String)> =
-                vec![(ino, FileType::Directory, ".".to_string()), (ino, FileType::Directory, "..".to_string())];
-            for child in &children {
-                let inode = self.inode_for(child);
-                self.register_inode(inode, child.item_id);
-                let kind = match child.kind {
-                    ItemKind::Directory => FileType::Directory,
-                    ItemKind::File => FileType::RegularFile,
+                let children = match shared.core.list_children(item_id).await {
+                    Ok(children) => children,
+                    Err(err) => {
+                        reply.error(errno_for(&err));
+                        return;
+                    }
                 };
-                entries.push((inode, kind, child.name.clone()));
-            }
-            self.open_dirs.lock().expect("lock síncrono").insert(fh, entries);
-        }
 
-        let guard = self.open_dirs.lock().expect("lock síncrono");
-        let entries = guard.get(&fh).expect("inserido logo acima se ainda não existia");
-        for (i, (inode, kind, name)) in entries.iter().enumerate().skip(offset as usize) {
-            // `add` retorna `true` quando o buffer do kernel está cheio —
-            // a próxima chamada retoma a partir deste `offset` (i + 1).
-            if reply.add(*inode, (i + 1) as i64, *kind, name) {
-                break;
+                let mut entries: Vec<(u64, FileType, String)> =
+                    vec![(ino, FileType::Directory, ".".to_string()), (ino, FileType::Directory, "..".to_string())];
+                for child in &children {
+                    let inode = shared.inode_for(child);
+                    shared.register_inode(inode, child.item_id);
+                    let kind = match child.kind {
+                        ItemKind::Directory => FileType::Directory,
+                        ItemKind::File => FileType::RegularFile,
+                    };
+                    entries.push((inode, kind, child.name.clone()));
+                }
+                shared.open_dirs.lock().expect("lock síncrono").insert(fh, entries);
             }
-        }
-        reply.ok();
+
+            let guard = shared.open_dirs.lock().expect("lock síncrono");
+            let entries = guard.get(&fh).expect("inserido logo acima se ainda não existia");
+            for (i, (inode, kind, name)) in entries.iter().enumerate().skip(offset as usize) {
+                // `add` retorna `true` quando o buffer do kernel está cheio —
+                // a próxima chamada retoma a partir deste `offset` (i + 1).
+                if reply.add(*inode, (i + 1) as i64, *kind, name) {
+                    break;
+                }
+            }
+            reply.ok();
+        });
     }
 
-    fn open(&mut self, _req: &Request<'_>, ino: u64, flags: i32, reply: ReplyOpen) {
-        let Some(item_id) = self.resolve_inode(ino) else {
+    fn open(&mut self, req: &Request<'_>, ino: u64, flags: i32, reply: ReplyOpen) {
+        let Some(item_id) = self.shared.resolve_inode(ino) else {
             reply.error(ENOENT);
             return;
         };
@@ -334,41 +355,56 @@ impl Filesystem for NexoFsFilesystem {
         // hidratar somente-leitura — permite `echo >> arquivo_remoto` sem
         // um `write()` anterior que dispare o COW por conta própria.
         let writable = (flags & libc::O_ACCMODE) != libc::O_RDONLY;
+        let background_reader = !writable && crate::activity::reads_content_in_background(req.pid());
 
-        let hydrate_result = if writable {
-            self.rt.block_on(self.core.begin_write(item_id))
-        } else {
-            self.rt.block_on(self.core.open_and_hydrate(item_id))
-        };
-
-        match hydrate_result {
-            Ok(path) => {
-                let file = if writable {
-                    std::fs::OpenOptions::new().read(true).write(true).open(&path)
-                } else {
-                    std::fs::File::open(&path)
-                };
-                match file {
-                    Ok(file) => {
-                        // Protege o objeto de cache de eviction enquanto este
-                        // handle estiver aberto (SPEC §12.5) — precisa ser
-                        // registrado antes de expor o `fh` à aplicação chamadora.
-                        if let Err(err) = self.rt.block_on(self.core.mark_handle_opened(item_id)) {
-                            tracing::warn!(?err, "falha ao registrar handle aberto");
-                        }
-                        let fh = self.next_fh.fetch_add(1, Ordering::Relaxed);
-                        self.open_files.lock().expect("lock síncrono").insert(fh, OpenFile { item_id, file, writable });
-                        reply.opened(fh, 0);
+        let shared = self.shared.clone();
+        self.rt.spawn(async move {
+            let hydrate_result = if writable {
+                shared.core.begin_write(item_id).await
+            } else if background_reader {
+                // O arquivo aparece só pela referência (ícone genérico) até
+                // alguém abri-lo de verdade.
+                match shared.core.open_if_local(item_id).await {
+                    Ok(Some(path)) => Ok(path),
+                    Ok(None) => {
+                        reply.error(libc::EACCES);
+                        return;
                     }
-                    Err(_) => reply.error(EIO),
+                    Err(err) => Err(err),
+                }
+            } else {
+                shared.core.open_and_hydrate(item_id).await
+            };
+
+            match hydrate_result {
+                Ok(path) => {
+                    let file = if writable {
+                        std::fs::OpenOptions::new().read(true).write(true).open(&path)
+                    } else {
+                        std::fs::File::open(&path)
+                    };
+                    match file {
+                        Ok(file) => {
+                            // Protege o objeto de cache de eviction enquanto este
+                            // handle estiver aberto (SPEC §12.5) — precisa ser
+                            // registrado antes de expor o `fh` à aplicação chamadora.
+                            if let Err(err) = shared.core.mark_handle_opened(item_id).await {
+                                tracing::warn!(?err, "falha ao registrar handle aberto");
+                            }
+                            let fh = shared.next_fh.fetch_add(1, Ordering::Relaxed);
+                            shared.open_files.lock().expect("lock síncrono").insert(fh, OpenFile { item_id, file, writable });
+                            reply.opened(fh, 0);
+                        }
+                        Err(_) => reply.error(EIO),
+                    }
+                }
+                Err(SyncError::InvalidOperation(_)) => reply.error(EISDIR),
+                Err(err) => {
+                    tracing::warn!(?err, "open_and_hydrate falhou");
+                    reply.error(errno_for(&err));
                 }
             }
-            Err(SyncError::InvalidOperation(_)) => reply.error(EISDIR),
-            Err(err) => {
-                tracing::warn!(?err, "open_and_hydrate falhou");
-                reply.error(Self::errno_for(&err));
-            }
-        }
+        });
     }
 
     fn create(
@@ -381,7 +417,7 @@ impl Filesystem for NexoFsFilesystem {
         _flags: i32,
         reply: ReplyCreate,
     ) {
-        let Some(parent_item_id) = self.resolve_inode(parent) else {
+        let Some(parent_item_id) = self.shared.resolve_inode(parent) else {
             reply.error(ENOENT);
             return;
         };
@@ -390,31 +426,31 @@ impl Filesystem for NexoFsFilesystem {
             return;
         };
 
-        let item_id = match self.rt.block_on(self.core.create_local_item(parent_item_id, name_str, ItemKind::File)) {
+        let item_id = match self.rt.block_on(self.shared.core.create_local_item(parent_item_id, name_str, ItemKind::File)) {
             Ok(item_id) => item_id,
             Err(err) => {
-                reply.error(Self::errno_for(&err));
+                reply.error(errno_for(&err));
                 return;
             }
         };
 
-        let item = match self.rt.block_on(self.core.get_item(item_id)) {
+        let item = match self.rt.block_on(self.shared.core.get_item(item_id)) {
             Ok(Some(item)) => item,
             _ => {
                 reply.error(EIO);
                 return;
             }
         };
-        let inode = self.inode_for(&item);
-        self.register_inode(inode, item_id);
+        let inode = self.shared.inode_for(&item);
+        self.shared.register_inode(inode, item_id);
 
         // `create_local_item` já materializou a cópia dirty vazia — reabrir
         // aqui só recupera o caminho para o `fh`, sem gerar uma segunda
         // geração local (SPEC §16.1, `begin_write` é idempotente).
-        let path = match self.rt.block_on(self.core.begin_write(item_id)) {
+        let path = match self.rt.block_on(self.shared.core.begin_write(item_id)) {
             Ok(path) => path,
             Err(err) => {
-                reply.error(Self::errno_for(&err));
+                reply.error(errno_for(&err));
                 return;
             }
         };
@@ -425,16 +461,16 @@ impl Filesystem for NexoFsFilesystem {
                 return;
             }
         };
-        if let Err(err) = self.rt.block_on(self.core.mark_handle_opened(item_id)) {
+        if let Err(err) = self.rt.block_on(self.shared.core.mark_handle_opened(item_id)) {
             tracing::warn!(?err, "falha ao registrar handle aberto");
         }
-        let fh = self.next_fh.fetch_add(1, Ordering::Relaxed);
-        self.open_files.lock().expect("lock síncrono").insert(fh, OpenFile { item_id, file, writable: true });
-        reply.created(&ATTR_TTL, &self.file_attr(inode, &item), 0, fh, 0);
+        let fh = self.shared.next_fh.fetch_add(1, Ordering::Relaxed);
+        self.shared.open_files.lock().expect("lock síncrono").insert(fh, OpenFile { item_id, file, writable: true });
+        reply.created(&ATTR_TTL, &self.shared.file_attr(inode, &item), 0, fh, 0);
     }
 
     fn mkdir(&mut self, _req: &Request<'_>, parent: u64, name: &OsStr, _mode: u32, _umask: u32, reply: ReplyEntry) {
-        let Some(parent_item_id) = self.resolve_inode(parent) else {
+        let Some(parent_item_id) = self.shared.resolve_inode(parent) else {
             reply.error(ENOENT);
             return;
         };
@@ -443,16 +479,16 @@ impl Filesystem for NexoFsFilesystem {
             return;
         };
 
-        match self.rt.block_on(self.core.create_local_item(parent_item_id, name_str, ItemKind::Directory)) {
-            Ok(item_id) => match self.rt.block_on(self.core.get_item(item_id)) {
+        match self.rt.block_on(self.shared.core.create_local_item(parent_item_id, name_str, ItemKind::Directory)) {
+            Ok(item_id) => match self.rt.block_on(self.shared.core.get_item(item_id)) {
                 Ok(Some(item)) => {
-                    let inode = self.inode_for(&item);
-                    self.register_inode(inode, item_id);
-                    reply.entry(&ATTR_TTL, &self.file_attr(inode, &item), 0);
+                    let inode = self.shared.inode_for(&item);
+                    self.shared.register_inode(inode, item_id);
+                    reply.entry(&ATTR_TTL, &self.shared.file_attr(inode, &item), 0);
                 }
                 _ => reply.error(EIO),
             },
-            Err(err) => reply.error(Self::errno_for(&err)),
+            Err(err) => reply.error(errno_for(&err)),
         }
     }
 
@@ -497,11 +533,11 @@ impl Filesystem for NexoFsFilesystem {
         _flags: u32,
         reply: ReplyEmpty,
     ) {
-        let Some(parent_item_id) = self.resolve_inode(parent) else {
+        let Some(parent_item_id) = self.shared.resolve_inode(parent) else {
             reply.error(ENOENT);
             return;
         };
-        let Some(new_parent_item_id) = self.resolve_inode(newparent) else {
+        let Some(new_parent_item_id) = self.shared.resolve_inode(newparent) else {
             reply.error(ENOENT);
             return;
         };
@@ -510,9 +546,9 @@ impl Filesystem for NexoFsFilesystem {
             return;
         };
 
-        match self.rt.block_on(self.core.rename_local_item(parent_item_id, name_str, new_parent_item_id, new_name_str)) {
+        match self.rt.block_on(self.shared.core.rename_local_item(parent_item_id, name_str, new_parent_item_id, new_name_str)) {
             Ok(()) => reply.ok(),
-            Err(err) => reply.error(Self::errno_for(&err)),
+            Err(err) => reply.error(errno_for(&err)),
         }
     }
 
@@ -529,7 +565,7 @@ impl Filesystem for NexoFsFilesystem {
     ) {
         use std::io::{Read, Seek, SeekFrom};
 
-        let mut files = self.open_files.lock().expect("lock síncrono");
+        let mut files = self.shared.open_files.lock().expect("lock síncrono");
         let Some(open_file) = files.get_mut(&fh) else {
             reply.error(libc::EBADF);
             return;
@@ -563,7 +599,7 @@ impl Filesystem for NexoFsFilesystem {
         use std::io::{Seek, SeekFrom, Write};
 
         let (item_id, new_len) = {
-            let mut files = self.open_files.lock().expect("lock síncrono");
+            let mut files = self.shared.open_files.lock().expect("lock síncrono");
             let Some(open_file) = files.get_mut(&fh) else {
                 reply.error(libc::EBADF);
                 return;
@@ -593,12 +629,12 @@ impl Filesystem for NexoFsFilesystem {
 
         // Mantém `getattr` reportando o tamanho real enquanto o arquivo
         // segue aberto para escrita, sem esperar `flush`/`release`.
-        if let Err(err) = self.rt.block_on(self.core.update_local_size(item_id, new_len)) {
+        if let Err(err) = self.rt.block_on(self.shared.core.update_local_size(item_id, new_len)) {
             tracing::warn!(?err, "falha ao atualizar tamanho local após escrita");
         }
         // SPEC §16.2, terceiro gatilho: reagenda o debounce de 5s ociosos a
         // cada escrita — não bloqueia a resposta deste `write()`.
-        self.core.schedule_write_idle_stabilization(item_id);
+        self.shared.core.schedule_write_idle_stabilization(item_id);
         reply.written(data.len() as u32);
     }
 
@@ -607,6 +643,7 @@ impl Filesystem for NexoFsFilesystem {
     /// `dup`/`fork`; `stabilize_upload` é idempotente e tolera isso).
     fn flush(&mut self, _req: &Request<'_>, _ino: u64, fh: u64, _lock_owner: u64, reply: ReplyEmpty) {
         let item_id = self
+            .shared
             .open_files
             .lock()
             .expect("lock síncrono")
@@ -615,7 +652,7 @@ impl Filesystem for NexoFsFilesystem {
             .map(|f| f.item_id);
 
         if let Some(item_id) = item_id {
-            if let Err(err) = self.rt.block_on(self.core.stabilize_upload(item_id)) {
+            if let Err(err) = self.rt.block_on(self.shared.core.stabilize_upload(item_id)) {
                 tracing::warn!(?err, "falha ao estabilizar upload em flush");
             }
         }
@@ -626,7 +663,7 @@ impl Filesystem for NexoFsFilesystem {
     /// durabilidade local do conteúdo dirty antes de responder.
     fn fsync(&mut self, _req: &Request<'_>, _ino: u64, fh: u64, _datasync: bool, reply: ReplyEmpty) {
         let item_id = {
-            let mut files = self.open_files.lock().expect("lock síncrono");
+            let mut files = self.shared.open_files.lock().expect("lock síncrono");
             let Some(open_file) = files.get_mut(&fh) else {
                 reply.error(libc::EBADF);
                 return;
@@ -636,7 +673,7 @@ impl Filesystem for NexoFsFilesystem {
         };
 
         if let Some(item_id) = item_id {
-            if let Err(err) = self.rt.block_on(self.core.stabilize_upload(item_id)) {
+            if let Err(err) = self.rt.block_on(self.shared.core.stabilize_upload(item_id)) {
                 tracing::warn!(?err, "falha ao estabilizar upload em fsync");
             }
         }
@@ -657,25 +694,26 @@ impl Filesystem for NexoFsFilesystem {
         _flush: bool,
         reply: ReplyEmpty,
     ) {
-        let removed = self.open_files.lock().expect("lock síncrono").remove(&fh);
+        let removed = self.shared.open_files.lock().expect("lock síncrono").remove(&fh);
         let Some(open_file) = removed else {
             reply.ok();
             return;
         };
 
-        if let Err(err) = self.rt.block_on(self.core.mark_handle_closed(open_file.item_id)) {
+        if let Err(err) = self.rt.block_on(self.shared.core.mark_handle_closed(open_file.item_id)) {
             tracing::warn!(?err, "falha ao liberar handle aberto");
         }
 
         if open_file.writable {
             let still_open_writable = self
+                .shared
                 .open_files
                 .lock()
                 .expect("lock síncrono")
                 .values()
                 .any(|f| f.item_id == open_file.item_id && f.writable);
             if !still_open_writable {
-                if let Err(err) = self.rt.block_on(self.core.stabilize_upload(open_file.item_id)) {
+                if let Err(err) = self.rt.block_on(self.shared.core.stabilize_upload(open_file.item_id)) {
                     tracing::warn!(?err, "falha ao estabilizar upload em release");
                 }
             }

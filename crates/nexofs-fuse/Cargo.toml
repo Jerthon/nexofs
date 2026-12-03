@@ -17,3 +17,13 @@ libc = "0.2"
 # montagem — evita depender de libfuse3-devel/pkg-config no sistema de build
 # (ADR-002).
 fuser = { version = "0.14", default-features = false }
+
+[dev-dependencies]
+nexofs-provider-fake.workspace = true
+nexofs-metadata-store.workspace = true
+nexofs-content-cache.workspace = true
+nexofs-overlay.workspace = true
+nexofs-api-governor.workspace = true
+rusqlite.workspace = true
+tokio = { workspace = true, features = ["macros", "rt-multi-thread", "time"] }
+tempfile = "3"

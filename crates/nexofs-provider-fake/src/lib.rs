@@ -62,6 +62,8 @@ struct NamespaceState {
 #[derive(Default)]
 pub struct FakeProvider {
     state: Mutex<HashMap<String, NamespaceState>>,
+    download_delay: Mutex<Option<std::time::Duration>>,
+    downloads: std::sync::atomic::AtomicUsize,
 }
 
 const DEFAULT_NAMESPACE: &str = "fake-namespace";
@@ -94,6 +96,15 @@ impl FakeProvider {
             .or_default()
             .untracked_parents
             .insert(parent_remote_item_id.to_string());
+    }
+
+    pub fn download_count(&self) -> usize {
+        self.downloads.load(std::sync::atomic::Ordering::SeqCst)
+    }
+
+    /// Simula uma rede lenta: cada download espera `delay` antes de começar.
+    pub fn delay_downloads(&self, delay: std::time::Duration) {
+        *self.download_delay.lock().unwrap() = Some(delay);
     }
 
     fn check_version(
@@ -275,6 +286,11 @@ impl CloudProvider for FakeProvider {
     }
 
     async fn open_download(&self, request: DownloadRequest) -> ProviderResult<DownloadHandle> {
+        self.downloads.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        let delay = *self.download_delay.lock().unwrap();
+        if let Some(delay) = delay {
+            tokio::time::sleep(delay).await;
+        }
         let state = self.state.lock().unwrap();
         let item = state
             .get(&request.namespace_remote_id)

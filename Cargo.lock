@@ -1516,9 +1516,16 @@ version = "0.1.2"
 dependencies = [
  "fuser",
  "libc",
+ "nexofs-api-governor",
+ "nexofs-content-cache",
  "nexofs-domain",
+ "nexofs-metadata-store",
+ "nexofs-overlay",
  "nexofs-provider-api",
+ "nexofs-provider-fake",
  "nexofs-sync-core",
+ "rusqlite",
+ "tempfile",
  "tokio",
  "tracing",
 ]

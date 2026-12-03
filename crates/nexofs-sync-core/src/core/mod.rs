@@ -596,24 +596,21 @@ impl SyncCore {
         self.open_and_hydrate_with_priority(item_id, OperationClass::InteractiveDownload).await
     }
 
-    /// T4-10/FR-PIN-002: mesma hidratação de `open_and_hydrate`, mas numa
-    /// classe de prioridade diferente — fixação recursiva usa
-    /// `BackgroundIndex` (a mais baixa disponível para leitura) para não
-    /// competir com um download interativo de verdade disparado por um
-    /// `open()` real do usuário.
-    async fn open_and_hydrate_with_priority(&self, item_id: ItemId, priority_class: OperationClass) -> Result<PathBuf, SyncError> {
+    /// Como `open_and_hydrate`, mas nunca baixa: `None` quando o conteúdo
+    /// ainda não está nesta máquina.
+    pub async fn open_if_local(&self, item_id: ItemId) -> Result<Option<PathBuf>, SyncError> {
         let item = self.get_item(item_id).await?.ok_or(SyncError::NotFound)?;
+        self.local_content_path(&item).await
+    }
+
+    async fn local_content_path(&self, item: &IndexedItem) -> Result<Option<PathBuf>, SyncError> {
         if item.kind == ItemKind::Directory {
             return Err(SyncError::InvalidOperation("não é possível ler um diretório como arquivo"));
         }
 
-        let cache_object_id = item_id.to_string();
+        let cache_object_id = item.item_id.to_string();
         // T4-05: um item `LocalOnly` nunca tem `remote_item_id` — sua
         // verdade está inteiramente no overlay, nunca no cache remoto.
-        if item.source_layer == "LOCAL_ONLY" {
-            self.touch_access(item_id).await?;
-            return Ok(self.overlay.path_for(&cache_object_id));
-        }
         // Um item Dirty tem sua verdade no conteúdo local — abrir para
         // leitura precisa enxergar a escrita ainda não enviada, nunca cair
         // no caminho de hidratação remota (que, para um arquivo local nunca
@@ -622,15 +619,31 @@ impl SyncCore {
         // pelo FUSE retornava `EISDIR`, porque este método seguia direto
         // para a branch de download achando que "não hidratado" só podia
         // significar "precisa baixar".
-        if self.cache.has_dirty(&cache_object_id) {
-            self.touch_access(item_id).await?;
-            return Ok(self.cache.dirty_path(&cache_object_id));
-        }
-        if self.cache.is_hydrated(&cache_object_id) {
-            self.touch_access(item_id).await?;
-            return Ok(self.cache.clean_path(&cache_object_id));
+        let path = if item.source_layer == "LOCAL_ONLY" {
+            self.overlay.path_for(&cache_object_id)
+        } else if self.cache.has_dirty(&cache_object_id) {
+            self.cache.dirty_path(&cache_object_id)
+        } else if self.cache.is_hydrated(&cache_object_id) {
+            self.cache.clean_path(&cache_object_id)
+        } else {
+            return Ok(None);
+        };
+        self.touch_access(item.item_id).await?;
+        Ok(Some(path))
+    }
+
+    /// T4-10/FR-PIN-002: mesma hidratação de `open_and_hydrate`, mas numa
+    /// classe de prioridade diferente — fixação recursiva usa
+    /// `BackgroundIndex` (a mais baixa disponível para leitura) para não
+    /// competir com um download interativo de verdade disparado por um
+    /// `open()` real do usuário.
+    async fn open_and_hydrate_with_priority(&self, item_id: ItemId, priority_class: OperationClass) -> Result<PathBuf, SyncError> {
+        let item = self.get_item(item_id).await?.ok_or(SyncError::NotFound)?;
+        if let Some(path) = self.local_content_path(&item).await? {
+            return Ok(path);
         }
 
+        let cache_object_id = item_id.to_string();
         let _guard = self.hydrating_locks.lock(item_id).await;
         if self.cache.is_hydrated(&cache_object_id) {
             self.touch_access(item_id).await?;
