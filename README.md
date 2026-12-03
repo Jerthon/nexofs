@@ -17,6 +17,7 @@ NexoFS monta contas de nuvem (OneDrive, Google Drive) como um sistema de arquivo
 
 - **Multi-provedor**: OneDrive e Google Drive hoje, arquitetura pronta para novos provedores (`CloudProvider` trait — ver [ADR-006](docs/adr/0006-provider-neutral-core.md)).
 - **Indexação preguiçosa**: nada é baixado ou listado até que o usuário navegue até lá — sem varredura inicial de nuvens gigantes ([ADR-008](docs/adr/0008-lazy-indexing-por-padrao.md)). Geradores de miniatura (Dolphin/KIO, GNOME, Tumbler) e extratores de conteúdo (Baloo, Tracker/LocalSearch) só leem arquivos que já estão baixados; os outros aparecem com o ícone genérico até serem abertos, em vez de a pasta inteira ser baixada para gerar miniaturas.
+- **Salvar como os editores salvam**: LibreOffice, gedit e o "Substituir" do Nautilus gravam num temporário e renomeiam por cima do original; o arquivo da nuvem recebe uma versão nova e mantém o histórico de versões e os links de compartilhamento. A hora de modificação é a da última gravação local e não muda quando o envio termina.
 - **Fixação seletiva (pin)**: qualquer arquivo ou pasta pode ser marcado para ficar sempre disponível offline; o resto permanece "só na nuvem" até ser aberto.
 - **Cache de conteúdo local** com contabilização por conta (limpo / modificado / parcial / mantido localmente).
 - **Exclusões estilo `.gitignore`**, com perfis sugeridos automaticamente a partir de manifestos do projeto (`package.json`, `Cargo.toml`, etc.).

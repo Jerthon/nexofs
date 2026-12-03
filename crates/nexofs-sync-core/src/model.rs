@@ -127,6 +127,9 @@ pub struct IndexedItem {
     pub remote_version: Option<String>,
     pub children_loaded: bool,
     pub remote_modified_at_unix: Option<i64>,
+    /// Hora da última gravação nesta máquina, enquanto o conteúdo local for
+    /// o mais recente; some quando o arquivo muda na nuvem depois disso.
+    pub local_modified_at_unix: Option<i64>,
     /// `local_states.sync_state` (`DIRTY`, `CLEAN`, ...) — `None` quando o
     /// item nunca teve conteúdo local materializado.
     pub sync_state: Option<String>,
@@ -135,6 +138,15 @@ pub struct IndexedItem {
     /// pela avaliação de `nexofs-ignore`, vive só no overlay, nunca gera
     /// operação remota).
     pub source_layer: String,
+}
+
+impl IndexedItem {
+    /// A hora de modificação do conteúdo que quem abrir o arquivo vai ler.
+    /// Não pode saltar quando um envio termina: o LibreOffice compara com a
+    /// hora que viu ao salvar e acusa "alterado por outro usuário".
+    pub fn modified_at_unix(&self) -> Option<i64> {
+        self.local_modified_at_unix.or(self.remote_modified_at_unix)
+    }
 }
 
 pub(crate) fn item_kind_to_sql(kind: ItemKind) -> &'static str {

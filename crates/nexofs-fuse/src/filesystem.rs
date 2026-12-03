@@ -11,7 +11,7 @@ use libc::{EIO, EISDIR, ENOENT};
 use nexofs_domain::inode::stable_inode;
 use nexofs_domain::{AccountId, ItemId, NamespaceId, ProviderId};
 use nexofs_provider_api::{ItemKind, ProviderErrorKind};
-use nexofs_sync_core::{IndexedItem, SyncCore, SyncError};
+use nexofs_sync_core::{IndexedItem, Renamed, SyncCore, SyncError};
 use std::collections::HashMap;
 use std::ffi::OsStr;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -133,6 +133,30 @@ impl Shared {
         self.inode_to_item.lock().expect("lock síncrono").insert(inode, item_id);
     }
 
+    /// Depois de um rename por cima, o kernel segue usando o inode da origem
+    /// para o nome de destino, e os descritores abertos da origem continuam
+    /// valendo (o GLib renomeia antes de fechar): tudo passa a apontar para
+    /// o item que ficou. Devolve quantos descritores mudaram de item.
+    fn retarget(&self, from: ItemId, into: ItemId) -> usize {
+        for item_id in self.inode_to_item.lock().expect("lock síncrono").values_mut() {
+            if *item_id == from {
+                *item_id = into;
+            }
+        }
+        let mut moved = 0;
+        for open_file in self.open_files.lock().expect("lock síncrono").values_mut() {
+            if open_file.item_id == from {
+                open_file.item_id = into;
+                moved += 1;
+            }
+        }
+        moved
+    }
+
+    fn has_writable_handle(&self, item_id: ItemId) -> bool {
+        self.open_files.lock().expect("lock síncrono").values().any(|f| f.item_id == item_id && f.writable)
+    }
+
     fn file_attr(&self, inode: u64, item: &IndexedItem) -> FileAttr {
         let kind = match item.kind {
             ItemKind::Directory => FileType::Directory,
@@ -143,7 +167,7 @@ impl Shared {
             _ => 0o644,
         };
         let mtime = item
-            .remote_modified_at_unix
+            .modified_at_unix()
             .filter(|t| *t >= 0)
             .map(|t| UNIX_EPOCH + Duration::from_secs(t as u64))
             .unwrap_or(UNIX_EPOCH);
@@ -530,9 +554,13 @@ impl Filesystem for NexoFsFilesystem {
         name: &OsStr,
         newparent: u64,
         newname: &OsStr,
-        _flags: u32,
+        flags: u32,
         reply: ReplyEmpty,
     ) {
+        if flags & libc::RENAME_EXCHANGE != 0 {
+            reply.error(libc::EINVAL);
+            return;
+        }
         let Some(parent_item_id) = self.shared.resolve_inode(parent) else {
             reply.error(ENOENT);
             return;
@@ -546,8 +574,28 @@ impl Filesystem for NexoFsFilesystem {
             return;
         };
 
-        match self.rt.block_on(self.shared.core.rename_local_item(parent_item_id, name_str, new_parent_item_id, new_name_str)) {
-            Ok(()) => reply.ok(),
+        let replace = flags & libc::RENAME_NOREPLACE == 0;
+        let core = &self.shared.core;
+        match self.rt.block_on(core.rename_local_item(parent_item_id, name_str, new_parent_item_id, new_name_str, replace)) {
+            Ok(Renamed::Moved) => reply.ok(),
+            Ok(Renamed::Replaced { from, into }) => {
+                let moved_handles = self.shared.retarget(from, into);
+                self.rt.block_on(async {
+                    for _ in 0..moved_handles {
+                        if let Err(err) = core.mark_handle_opened(into).await {
+                            tracing::warn!(?err, "falha ao registrar handle aberto");
+                        }
+                    }
+                    // Com o temporário ainda aberto para escrita, quem envia
+                    // é o `release`, depois da última gravação.
+                    if !self.shared.has_writable_handle(into) {
+                        if let Err(err) = core.stabilize_upload(into).await {
+                            tracing::warn!(?err, "falha ao estabilizar upload após rename por cima");
+                        }
+                    }
+                });
+                reply.ok();
+            }
             Err(err) => reply.error(errno_for(&err)),
         }
     }

@@ -257,7 +257,7 @@ async fn keep_local_on_a_blocked_rename_redispatches_the_rename_instead_of_an_up
         .await
         .unwrap();
 
-    core.rename_local_item(root, "original.txt", root, "renomeado_localmente.txt").await.unwrap();
+    core.rename_local_item(root, "original.txt", root, "renomeado_localmente.txt", true).await.unwrap();
     core.dispatch_pending_operations().await.unwrap();
 
     let conflict_id = open_conflict_id(&store, item_id).await;

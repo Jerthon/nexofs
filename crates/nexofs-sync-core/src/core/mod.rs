@@ -17,6 +17,7 @@ pub use journal::{OperationsFilter, OperationsPage};
 mod pin;
 mod storm;
 mod write;
+pub use write::Renamed;
 
 use crate::error::SyncError;
 use crate::model::{item_kind_to_sql, CacheBreakdown, CacheStats, IndexedItem};
@@ -558,7 +559,10 @@ impl SyncCore {
                 let mut stmt = conn.prepare(
                     "SELECT items.remote_item_id FROM operations JOIN items ON items.item_id = operations.item_id \
                      WHERE operations.state IN ('PENDING', 'RUNNING', 'WAITING_RETRY', 'WAITING_NETWORK', 'WAITING_AUTHENTICATION', 'BLOCKED_BY_CONFLICT') \
-                     AND operations.namespace_id = ?1 AND items.remote_item_id IS NOT NULL",
+                     AND operations.namespace_id = ?1 AND items.remote_item_id IS NOT NULL \
+                     UNION SELECT json_extract(payload_json, '$.remote_item_id') FROM operations \
+                     WHERE item_id IS NULL AND operation_type = 'DELETE_ITEM' AND namespace_id = ?1 \
+                     AND state IN ('PENDING', 'RUNNING', 'WAITING_RETRY', 'WAITING_NETWORK', 'WAITING_AUTHENTICATION', 'BLOCKED_BY_CONFLICT')",
                 )?;
                 let rows = stmt.query_map([namespace_id_s], |row| row.get(0))?;
                 rows.collect()

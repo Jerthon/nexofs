@@ -158,7 +158,7 @@ async fn dispatch_renames_a_synced_item_remotely() {
     core.stabilize_upload(item_id).await.unwrap();
     core.dispatch_pending_operations().await.unwrap();
 
-    core.rename_local_item(root, "antigo.txt", root, "novo.txt").await.unwrap();
+    core.rename_local_item(root, "antigo.txt", root, "novo.txt", true).await.unwrap();
     core.dispatch_pending_operations().await.unwrap();
 
     let item = core.get_item(item_id).await.unwrap().unwrap();
@@ -485,7 +485,7 @@ async fn dispatch_blocks_a_rename_when_the_remote_item_was_renamed_concurrently(
 
     // Renomeio local, enfileirado com a `base_remote_version` antiga
     // (capturada no upload original, agora obsoleta).
-    core.rename_local_item(root, "original.txt", root, "renomeado_localmente.txt").await.unwrap();
+    core.rename_local_item(root, "original.txt", root, "renomeado_localmente.txt", true).await.unwrap();
     core.dispatch_pending_operations().await.unwrap();
 
     let operation_id: String = store

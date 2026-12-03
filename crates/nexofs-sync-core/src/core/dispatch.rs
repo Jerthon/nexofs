@@ -11,7 +11,7 @@ use nexofs_domain::{ItemId, RemoteItemId};
 use nexofs_provider_api::{
     CreateDirectoryRequest, DeleteItemRequest, MoveItemRequest, ProviderErrorKind, RemoteItem, UploadRequest,
 };
-use rusqlite::params;
+use rusqlite::{params, OptionalExtension};
 
 /// Backoff fixo para retries transitórios sem `Retry-After` explícito do
 /// provedor — hardening de backoff exponencial fica para quando houver
@@ -192,7 +192,7 @@ impl SyncCore {
                 Ok(()) => self.mark_operation_completed(op.operation_id).await,
                 Err(err) => self.mark_operation_failed_permanent(op.operation_id, &err.to_string()).await,
             },
-            Err(err) => self.handle_provider_error(op.operation_id, op.operation_type, item_id, err).await,
+            Err(err) => self.handle_provider_error(op.operation_id, op.operation_type, Some(item_id), err).await,
         }
     }
 
@@ -245,6 +245,7 @@ impl SyncCore {
         let remote_id_s = remote_item.remote_item_id.0.clone();
         let version = remote_item.remote_version.clone();
         let content_version = remote_item.remote_content_version.clone();
+        let content_version_for_base = content_version.clone();
         let size = remote_item.size_bytes as i64;
         let modified_at = remote_item.remote_modified_at_unix;
         let now = now_unix();
@@ -255,9 +256,11 @@ impl SyncCore {
                     "UPDATE items SET remote_item_id = ?1, remote_version = ?2, remote_content_version = ?3, size_bytes = ?4, remote_modified_at = ?5, remote_state = 'PRESENT', updated_at = ?6 WHERE item_id = ?7",
                     params![remote_id_s, version, content_version, size, modified_at, now, item_id_s],
                 )?;
+                // A versão de conteúdo enviada é a que a hora de modificação
+                // local descreve; outra versão depois disso é mudança na nuvem.
                 tx.execute(
-                    "UPDATE local_states SET sync_state = 'CLEAN', base_remote_version = ?1, dirty_since = NULL, updated_at = ?2 WHERE item_id = ?3",
-                    params![version, now, item_id_s],
+                    "UPDATE local_states SET sync_state = 'CLEAN', base_remote_version = ?1, base_content_version = ?2, dirty_since = NULL, updated_at = ?3 WHERE item_id = ?4",
+                    params![version, content_version_for_base, now, item_id_s],
                 )
             })
             .await?;
@@ -312,7 +315,7 @@ impl SyncCore {
                 Ok(()) => self.mark_operation_completed(op.operation_id).await,
                 Err(err) => self.mark_operation_failed_permanent(op.operation_id, &err.to_string()).await,
             },
-            Err(err) => self.handle_provider_error(op.operation_id, op.operation_type, item_id, err).await,
+            Err(err) => self.handle_provider_error(op.operation_id, op.operation_type, Some(item_id), err).await,
         }
     }
 
@@ -373,13 +376,13 @@ impl SyncCore {
                 Ok(()) => self.mark_operation_completed(op.operation_id).await,
                 Err(err) => self.mark_operation_failed_permanent(op.operation_id, &err.to_string()).await,
             },
-            Err(err) => self.handle_provider_error(op.operation_id, op.operation_type, item_id, err).await,
+            Err(err) => self.handle_provider_error(op.operation_id, op.operation_type, Some(item_id), err).await,
         }
     }
 
     async fn dispatch_delete(&self, op: QueuedOperation) -> Result<(), SyncError> {
         let Some(item_id) = op.item_id else {
-            return self.mark_operation_cancelled(op.operation_id).await;
+            return self.dispatch_replaced_delete(op).await;
         };
         let Some(item) = self.get_item(item_id).await? else {
             return self.mark_operation_completed(op.operation_id).await;
@@ -387,6 +390,12 @@ impl SyncCore {
         let Some(remote_item_id) = item.remote_item_id.clone() else {
             return self.mark_operation_cancelled(op.operation_id).await;
         };
+        // Recriado com o mesmo nome depois desta operação ter sido lida do
+        // journal (`revive_deleted_locally`): apagar agora levaria junto o
+        // arquivo novo.
+        if item.sync_state.as_deref() != Some("DELETED_LOCALLY") {
+            return self.mark_operation_cancelled(op.operation_id).await;
+        }
 
         self.mark_operation_running(op.operation_id).await?;
         let account = self.account_ctx.read().await.clone();
@@ -411,7 +420,31 @@ impl SyncCore {
             // Já não existe remotamente (ex.: apagado por outro cliente
             // primeiro) — o objetivo desta operação já foi alcançado.
             Err(err) if err.kind == ProviderErrorKind::NotFound => self.hard_delete_item(item_id).await,
-            Err(err) => self.handle_provider_error(op.operation_id, op.operation_type, item_id, err).await,
+            Err(err) => self.handle_provider_error(op.operation_id, op.operation_type, Some(item_id), err).await,
+        }
+    }
+
+    /// Destino que um rename substituiu sem herdar o conteúdo
+    /// (`forget_replaced`): já não há item local, só o remoto a apagar.
+    async fn dispatch_replaced_delete(&self, op: QueuedOperation) -> Result<(), SyncError> {
+        let operation_id_s = op.operation_id.to_string();
+        let remote_item_id: Option<String> = self
+            .store
+            .read(move |conn| {
+                conn.query_row("SELECT json_extract(payload_json, '$.remote_item_id') FROM operations WHERE operation_id = ?1", [operation_id_s], |row| row.get(0))
+                    .optional()
+            })
+            .await?
+            .flatten();
+        let Some(remote_item_id) = remote_item_id else {
+            return self.mark_operation_cancelled(op.operation_id).await;
+        };
+
+        self.mark_operation_running(op.operation_id).await?;
+        match self.delete_remote_item_now(remote_item_id, None).await {
+            Ok(()) => self.mark_operation_completed(op.operation_id).await,
+            Err(SyncError::Provider(err)) => self.handle_provider_error(op.operation_id, op.operation_type, None, err).await,
+            Err(err) => Err(err),
         }
     }
 
@@ -463,10 +496,10 @@ impl SyncCore {
         &self,
         operation_id: nexofs_domain::OperationId,
         operation_type: OperationType,
-        item_id: ItemId,
+        item_id: Option<ItemId>,
         err: nexofs_provider_api::ProviderError,
     ) -> Result<(), SyncError> {
-        if let Some(conflict_type) = nexofs_conflicts::classify_provider_error(operation_type, &err.kind) {
+        if let (Some(conflict_type), Some(item_id)) = (nexofs_conflicts::classify_provider_error(operation_type, &err.kind), item_id) {
             self.record_conflict(item_id, conflict_type, &err.message).await?;
             return self.mark_operation_blocked_by_conflict(operation_id, &err.message).await;
         }

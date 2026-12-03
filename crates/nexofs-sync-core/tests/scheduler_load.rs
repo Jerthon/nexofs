@@ -118,7 +118,7 @@ async fn a_large_mixed_backlog_dispatches_strictly_in_priority_order() {
             core.delete_local_item(root, &to_delete[i].1, ItemKind::File).await.unwrap();
         }
         if i < 10 {
-            core.rename_local_item(root, &to_rename[i].1, root, &format!("renomeado-{i}.txt")).await.unwrap();
+            core.rename_local_item(root, &to_rename[i].1, root, &format!("renomeado-{i}.txt"), true).await.unwrap();
         }
         if i < 10 {
             core.create_local_item(root, &format!("pasta-nova-{i}"), ItemKind::Directory).await.unwrap();

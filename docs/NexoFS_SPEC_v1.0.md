@@ -606,8 +606,8 @@ O usuário PODE configurar outro diretório que:
 | `fsync` | Sim | Durabilidade local, não garantia de nuvem |
 | `release` | Sim | Agenda upload estabilizado |
 | `mkdir` | Sim | Operação local durável |
-| `rename` | Sim | Atualização local atômica + journal |
-| `unlink` | Sim | Tombstone local + journal |
+| `rename` | Sim | Atualização local atômica + journal; substitui o destino como `rename(2)` (exceto com `RENAME_NOREPLACE`), e um arquivo da nuvem substituído recebe o conteúdo da origem como nova versão |
+| `unlink` | Sim | Tombstone local + journal; recriar o nome antes da exclusão ir para a nuvem reaproveita o item |
 | `rmdir` | Sim | Validação de filhos e journal |
 | `setattr/truncate` | Sim | Copy-on-write |
 | symlink | Não | `ENOTSUP` no MVP |

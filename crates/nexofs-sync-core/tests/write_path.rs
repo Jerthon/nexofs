@@ -239,8 +239,8 @@ async fn deleting_a_remote_backed_item_hides_it_and_queues_delete_operation() {
 async fn renaming_twice_before_dispatch_collapses_into_a_single_operation_with_the_final_name() {
     let (core, root, item_id) = build_core_with_remote_file("a.txt").await;
 
-    core.rename_local_item(root, "a.txt", root, "b.txt").await.unwrap();
-    core.rename_local_item(root, "b.txt", root, "c.txt").await.unwrap();
+    core.rename_local_item(root, "a.txt", root, "b.txt", true).await.unwrap();
+    core.rename_local_item(root, "b.txt", root, "c.txt", true).await.unwrap();
 
     assert!(core.lookup_child(root, "c.txt").await.unwrap().is_some());
     assert!(core.lookup_child(root, "a.txt").await.unwrap().is_none());

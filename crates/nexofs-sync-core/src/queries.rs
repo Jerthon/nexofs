@@ -58,7 +58,8 @@ pub(crate) fn row_to_operation(row: &Row<'_>) -> rusqlite::Result<QueuedOperatio
 /// de quem usa isto DEVEM ser qualificadas como `items.<coluna>` — o nome é
 /// ambíguo entre as duas tabelas depois do `JOIN`.
 pub(crate) const ITEM_COLUMNS: &str = "items.item_id, items.remote_item_id, items.parent_item_id, items.name, items.item_type, \
-     COALESCE(local_states.local_size_bytes, items.size_bytes), items.remote_version, items.children_state, items.remote_modified_at, local_states.sync_state, items.source_layer, items.children_listed_at";
+     COALESCE(local_states.local_size_bytes, items.size_bytes), items.remote_version, items.children_state, items.remote_modified_at, local_states.sync_state, items.source_layer, items.children_listed_at, \
+     CASE WHEN local_states.sync_state <> 'CLEAN' OR local_states.base_content_version IS items.remote_content_version THEN local_states.local_modified_at END";
 
 pub(crate) const FROM_ITEMS: &str = "items LEFT JOIN local_states ON local_states.item_id = items.item_id";
 
@@ -80,6 +81,7 @@ pub(crate) fn row_to_item(row: &Row<'_>) -> rusqlite::Result<IndexedItem> {
     let sync_state: Option<String> = row.get(9)?;
     let source_layer: String = row.get(10)?;
     let children_listed_at: Option<i64> = row.get(11)?;
+    let local_modified_at: Option<i64> = row.get(12)?;
     let children_loaded = match children_state.as_str() {
         "LOADED" => true,
         "LOADED_UNTRACKED" => children_listed_at.is_some_and(|at| now_unix() - at < UNTRACKED_CHILDREN_TTL_SECS),
@@ -96,6 +98,7 @@ pub(crate) fn row_to_item(row: &Row<'_>) -> rusqlite::Result<IndexedItem> {
         remote_version,
         children_loaded,
         remote_modified_at_unix: remote_modified_at,
+        local_modified_at_unix: local_modified_at,
         sync_state,
         source_layer,
     })

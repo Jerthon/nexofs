@@ -41,7 +41,7 @@ impl FakeItem {
             mime_type: None,
             remote_version: Some(self.version.to_string()),
             remote_content_version: Some(self.version.to_string()),
-            remote_modified_at_unix: None,
+            remote_modified_at_unix: Some(FAKE_CLOCK_START + self.version as i64),
             remote_created_at_unix: None,
             provider_metadata_json: None,
         }
@@ -67,6 +67,9 @@ pub struct FakeProvider {
 }
 
 const DEFAULT_NAMESPACE: &str = "fake-namespace";
+/// Hora do servidor bem distante da hora local, para um teste perceber
+/// quando o sistema de arquivos troca a hora local pela da nuvem.
+const FAKE_CLOCK_START: i64 = 1_600_000_000;
 const CHANGE_PAGE_SIZE: usize = 500;
 
 impl FakeProvider {
@@ -96,6 +99,24 @@ impl FakeProvider {
             .or_default()
             .untracked_parents
             .insert(parent_remote_item_id.to_string());
+    }
+
+    /// Arquivos e pastas vivos dentro de `parent_remote_item_id`, por nome:
+    /// `(nome, id remoto, conteúdo)`.
+    pub fn children_of(&self, namespace_remote_id: &str, parent_remote_item_id: &str) -> Vec<(String, String, Vec<u8>)> {
+        let state = self.state.lock().unwrap();
+        let mut children: Vec<_> = state
+            .get(namespace_remote_id)
+            .map(|ns| {
+                ns.items
+                    .values()
+                    .filter(|item| !item.deleted && item.parent_remote_item_id.as_deref() == Some(parent_remote_item_id))
+                    .map(|item| (item.name.clone(), item.remote_item_id.clone(), item.content.clone()))
+                    .collect()
+            })
+            .unwrap_or_default();
+        children.sort();
+        children
     }
 
     pub fn download_count(&self) -> usize {

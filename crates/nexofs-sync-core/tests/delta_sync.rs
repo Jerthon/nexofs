@@ -231,7 +231,7 @@ async fn a_stale_out_of_order_delta_does_not_revert_a_more_recent_local_move() {
 
     // Move de verdade: avança a versão remota do arquivo (via FakeProvider)
     // e o índice local já reflete a pasta nova imediatamente.
-    core.rename_local_item(root, "arquivo.txt", pasta, "arquivo.txt").await.unwrap();
+    core.rename_local_item(root, "arquivo.txt", pasta, "arquivo.txt", true).await.unwrap();
     core.dispatch_pending_operations().await.unwrap();
     let moved = core.get_item(arquivo).await.unwrap().unwrap();
     assert_eq!(moved.parent_item_id, Some(pasta), "pré-condição: o move já deveria ter sido aplicado localmente");
@@ -307,13 +307,13 @@ async fn moving_an_item_again_after_an_earlier_move_already_completed_still_reac
 
     // Primeiro move: raiz -> pasta, despachado e concluído de verdade — o
     // PROVEDOR (não só o índice local) precisa achar que está na pasta.
-    core.rename_local_item(root, "arquivo.txt", pasta, "arquivo.txt").await.unwrap();
+    core.rename_local_item(root, "arquivo.txt", pasta, "arquivo.txt", true).await.unwrap();
     core.dispatch_pending_operations().await.unwrap();
     assert_eq!(fetch_remote_parent(remote_item_id.clone()).await, Some(pasta_remote_id.clone()), "pré-condição: o primeiro move precisa ter chegado ao provedor");
 
     // Segundo move, bem depois — mesmo "formato" (move_item, parent mudou)
     // do primeiro, então mesma chave de idempotência.
-    core.rename_local_item(pasta, "arquivo.txt", root, "arquivo.txt").await.unwrap();
+    core.rename_local_item(pasta, "arquivo.txt", root, "arquivo.txt", true).await.unwrap();
     core.dispatch_pending_operations().await.unwrap();
 
     assert!(core.pending_operations().await.unwrap().is_empty(), "o segundo move não deveria ficar parado sem nunca ser despachado");

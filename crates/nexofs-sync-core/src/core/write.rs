@@ -3,7 +3,7 @@
 
 use super::SyncCore;
 use crate::error::SyncError;
-use crate::model::item_kind_to_sql;
+use crate::model::{item_kind_to_sql, IndexedItem};
 use crate::queries::{now_unix, parse_item_id};
 use nexofs_api_governor::OperationClass;
 use nexofs_domain::states::{OperationType, SyncDisposition};
@@ -17,6 +17,15 @@ use std::time::Duration;
 /// SPEC §16.2: "5 segundos sem nova escrita" — um dos quatro gatilhos de
 /// estabilização.
 const WRITE_IDLE_DEBOUNCE: Duration = Duration::from_secs(5);
+
+/// Resultado de `rename_local_item`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Renamed {
+    Moved,
+    /// O destino já existia e ficou com o conteúdo da origem, que deixou de
+    /// existir: quem ainda usa a origem passa a usar `into`.
+    Replaced { from: ItemId, into: ItemId },
+}
 
 struct LocalState {
     sync_state: String,
@@ -52,6 +61,12 @@ impl SyncCore {
     /// sem tocar rede. Idempotente dentro da mesma geração dirty — chamadas
     /// repetidas (uma por `write()` do FUSE) reaproveitam o mesmo arquivo.
     pub async fn begin_write(&self, item_id: ItemId) -> Result<PathBuf, SyncError> {
+        self.begin_write_keeping(item_id, true).await
+    }
+
+    /// `keep_content` é falso quando quem chama descarta o conteúdo atual
+    /// (truncar para zero): aí não há por que baixá-lo antes.
+    async fn begin_write_keeping(&self, item_id: ItemId, keep_content: bool) -> Result<PathBuf, SyncError> {
         let item = self.get_item(item_id).await?.ok_or(SyncError::NotFound)?;
         if item.kind == ItemKind::Directory {
             return Err(SyncError::InvalidOperation("não é possível escrever em um diretório"));
@@ -65,25 +80,42 @@ impl SyncCore {
             return Ok(self.cache.dirty_path(&cache_object_id));
         }
 
-        let base_clean = self.cache.is_hydrated(&cache_object_id).then(|| self.cache.clean_path(&cache_object_id));
+        // Abrir para escrita não é truncar: sem o conteúdo baixado, a cópia
+        // dirty nasceria vazia e o envio apagaria o arquivo na nuvem.
+        let base_clean = match item.remote_item_id {
+            Some(_) if keep_content => Some(self.open_and_hydrate(item_id).await?),
+            _ => None,
+        };
         let dirty_path = self.cache.begin_dirty_write(&cache_object_id, base_clean.as_deref()).await?;
+        let size = tokio::fs::metadata(&dirty_path).await?.len();
 
+        // Abrir para escrita sem gravar nada não muda a hora de modificação;
+        // `update_local_size` a avança a cada gravação.
+        let modified_at = item.modified_at_unix().unwrap_or_else(now_unix);
+        self.mark_dirty(item_id, item.remote_version.clone(), size, modified_at).await?;
+        Ok(dirty_path)
+    }
+
+    /// O conteúdo em `dirty/` passa a ser a próxima versão a enviar. A versão
+    /// base é a da nuvem em que esse conteúdo se apoia: sem ela, o envio de um
+    /// arquivo que já existe é recusado como criação de nome repetido.
+    async fn mark_dirty(&self, item_id: ItemId, remote_version: Option<String>, size: u64, modified_at: i64) -> Result<(), SyncError> {
         let item_id_s = item_id.to_string();
-        let cache_object_id_s = cache_object_id.clone();
-        let base_remote_version = item.remote_version.clone();
         let now = now_unix();
         self.store
             .write(move |tx| {
                 tx.execute(
-                    "INSERT INTO local_states (item_id, hydration_state, pin_state, sync_state, local_version, base_remote_version, cache_object_id, local_size_bytes, dirty_since, last_access_at, open_handle_count, updated_at) \
-                     VALUES (?1, 'HYDRATED', 'AVAILABLE_LOCALLY', 'DIRTY', 1, ?2, ?3, 0, ?4, ?4, 0, ?4) \
-                     ON CONFLICT(item_id) DO UPDATE SET sync_state = 'DIRTY', local_version = local_states.local_version + 1, cache_object_id = excluded.cache_object_id, dirty_since = COALESCE(local_states.dirty_since, excluded.dirty_since), updated_at = excluded.updated_at",
-                    params![item_id_s, base_remote_version, cache_object_id_s, now],
+                    "INSERT INTO local_states (item_id, hydration_state, pin_state, sync_state, local_version, base_remote_version, cache_object_id, local_size_bytes, local_modified_at, dirty_since, last_access_at, open_handle_count, updated_at) \
+                     VALUES (?1, 'HYDRATED', 'AVAILABLE_LOCALLY', 'DIRTY', 1, ?2, ?1, ?3, ?4, ?5, ?5, 0, ?5) \
+                     ON CONFLICT(item_id) DO UPDATE SET sync_state = 'DIRTY', local_version = local_states.local_version + 1, \
+                     base_remote_version = COALESCE(local_states.base_remote_version, excluded.base_remote_version), cache_object_id = excluded.cache_object_id, \
+                     local_size_bytes = excluded.local_size_bytes, local_modified_at = excluded.local_modified_at, \
+                     dirty_since = COALESCE(local_states.dirty_since, excluded.dirty_since), updated_at = excluded.updated_at",
+                    params![item_id_s, remote_version, size as i64, modified_at, now],
                 )
             })
             .await?;
-
-        Ok(dirty_path)
+        Ok(())
     }
 
     /// `setattr` com `size` definido — trunca (ou estende com zeros) o
@@ -91,7 +123,7 @@ impl SyncCore {
     /// comportamento de `begin_write`, SPEC §16.1 "`setattr/truncate`" na
     /// tabela de capacidades FUSE).
     pub async fn truncate_local(&self, item_id: ItemId, size: u64) -> Result<(), SyncError> {
-        let path = self.begin_write(item_id).await?;
+        let path = self.begin_write_keeping(item_id, size > 0).await?;
         tokio::task::spawn_blocking(move || std::fs::OpenOptions::new().write(true).open(&path)?.set_len(size))
             .await
             .expect("spawn_blocking não deve entrar em pânico")?;
@@ -107,7 +139,7 @@ impl SyncCore {
         self.store
             .write(move |tx| {
                 tx.execute(
-                    "UPDATE local_states SET local_size_bytes = ?1, updated_at = ?2 WHERE item_id = ?3",
+                    "UPDATE local_states SET local_size_bytes = ?1, local_modified_at = ?2, updated_at = ?2 WHERE item_id = ?3",
                     params![size as i64, now, item_id_s],
                 )
             })
@@ -152,6 +184,9 @@ impl SyncCore {
     /// 'LOCAL_ONLY'`), pelo tempo que a regra estiver ativa (SPEC §11.4).
     pub async fn create_local_item(&self, parent_item_id: ItemId, name: &str, kind: ItemKind) -> Result<ItemId, SyncError> {
         self.ensure_children_loaded(parent_item_id).await?;
+        if let Some(item_id) = self.revive_deleted_locally(parent_item_id, name, kind).await? {
+            return Ok(item_id);
+        }
 
         let candidate_path = self.item_relative_path(parent_item_id).await?.join(name);
         let engine = self.ignore_engine().await?;
@@ -252,8 +287,8 @@ impl SyncCore {
         self.store
             .write(move |tx| {
                 tx.execute(
-                    "INSERT INTO local_states (item_id, hydration_state, pin_state, sync_state, cache_object_id, local_size_bytes, last_access_at, open_handle_count, updated_at) \
-                     VALUES (?1, 'HYDRATED', 'AVAILABLE_LOCALLY', 'LOCAL_ONLY', ?2, 0, ?3, 0, ?3) \
+                    "INSERT INTO local_states (item_id, hydration_state, pin_state, sync_state, cache_object_id, local_size_bytes, local_modified_at, last_access_at, open_handle_count, updated_at) \
+                     VALUES (?1, 'HYDRATED', 'AVAILABLE_LOCALLY', 'LOCAL_ONLY', ?2, 0, ?3, ?3, 0, ?3) \
                      ON CONFLICT(item_id) DO UPDATE SET cache_object_id = excluded.cache_object_id, updated_at = excluded.updated_at",
                     params![item_id_s, cache_object_id, now],
                 )
@@ -323,14 +358,7 @@ impl SyncCore {
     /// `unlink`/`rmdir`. `expected_kind` reflete a semântica POSIX de cada
     /// chamada: `unlink` sobre um diretório retorna `IsADirectory` (→
     /// `EISDIR`), `rmdir` sobre um arquivo retorna `NotADirectory` (→
-    /// `ENOTDIR`) — nenhum dos dois apaga o item errado por engano. Um item
-    /// nunca sincronizado (`remote_item_id` nulo) não deixa rastro remoto
-    /// para reconciliar — some do índice por completo e qualquer operação
-    /// `Pending` associada é cancelada (SPEC §13.4 "create + delete antes do
-    /// upload → cancelar ambos"). Um item com contrapartida remota vira
-    /// `DELETED_LOCALLY` (tombstone local, distinto do tombstone remoto de
-    /// `tombstone_item`) e some das listagens até o `DeleteItem` confirmar
-    /// no lado remoto.
+    /// `ENOTDIR`) — nenhum dos dois apaga o item errado por engano.
     pub async fn delete_local_item(&self, parent_item_id: ItemId, name: &str, expected_kind: ItemKind) -> Result<(), SyncError> {
         let item = self.lookup_child(parent_item_id, name).await?.ok_or(SyncError::NotFound)?;
 
@@ -349,6 +377,17 @@ impl SyncCore {
             }
         }
 
+        self.discard(&item).await
+    }
+
+    /// Um item nunca sincronizado (`remote_item_id` nulo) não deixa rastro
+    /// remoto para reconciliar — some do índice por completo e qualquer
+    /// operação `Pending` associada é cancelada (SPEC §13.4 "create + delete
+    /// antes do upload → cancelar ambos"). Um item com contrapartida remota
+    /// vira `DELETED_LOCALLY` (tombstone local, distinto do tombstone remoto
+    /// de `tombstone_item`) e some das listagens até o `DeleteItem` confirmar
+    /// no lado remoto.
+    async fn discard(&self, item: &IndexedItem) -> Result<(), SyncError> {
         self.cancel_pending_operations_for_item(item.item_id).await?;
 
         match &item.remote_item_id {
@@ -412,6 +451,88 @@ impl SyncCore {
         Ok(())
     }
 
+    /// Recriar um nome logo depois de apagá-lo — o LibreOffice faz isso com o
+    /// arquivo de trava a cada salvamento — reaproveita o item enquanto a
+    /// exclusão não foi para a nuvem: lá ele recebe uma versão nova, em vez
+    /// de uma criação que colidiria com o arquivo que a nuvem ainda tem.
+    /// `None` quando não há item apagado a reaproveitar.
+    async fn revive_deleted_locally(&self, parent_item_id: ItemId, name: &str, kind: ItemKind) -> Result<Option<ItemId>, SyncError> {
+        enum Revival {
+            Nothing,
+            DeleteInFlight,
+            Revived(String),
+        }
+
+        // Com a exclusão em andamento não dá para desfazê-la; ao terminar, o
+        // item sai do índice e o nome fica livre.
+        for _ in 0..100 {
+            let namespace_id_s = self.ctx.namespace_id.to_string();
+            let parent_id_s = parent_item_id.to_string();
+            let name_owned = name.to_string();
+            let normalized = name.to_lowercase();
+            let kind_s = item_kind_to_sql(kind);
+            let now = now_unix();
+            let revival = self
+                .store
+                .write(move |tx| {
+                    let tombstone: Option<String> = tx
+                        .query_row(
+                            "SELECT items.item_id FROM items JOIN local_states ON local_states.item_id = items.item_id \
+                             WHERE items.namespace_id = ?1 AND items.parent_item_id = ?2 AND items.normalized_name = ?3 AND items.item_type = ?4 \
+                             AND items.remote_state <> 'DELETED' AND local_states.sync_state = 'DELETED_LOCALLY'",
+                            params![namespace_id_s, parent_id_s, normalized, kind_s],
+                            |row| row.get(0),
+                        )
+                        .optional()?;
+                    let Some(item_id_s) = tombstone else {
+                        return Ok(Revival::Nothing);
+                    };
+                    let blocking_state: Option<String> = tx
+                        .query_row(
+                            "SELECT state FROM operations WHERE item_id = ?1 AND state IN ('RUNNING', 'BLOCKED_BY_CONFLICT') LIMIT 1",
+                            [&item_id_s],
+                            |row| row.get(0),
+                        )
+                        .optional()?;
+                    match blocking_state.as_deref() {
+                        Some("RUNNING") => return Ok(Revival::DeleteInFlight),
+                        Some(_) => return Ok(Revival::Nothing),
+                        None => {}
+                    }
+
+                    tx.execute(
+                        "DELETE FROM operations WHERE item_id = ?1 AND state IN ('PENDING', 'WAITING_RETRY', 'WAITING_NETWORK', 'WAITING_AUTHENTICATION')",
+                        [&item_id_s],
+                    )?;
+                    tx.execute("UPDATE items SET name = ?2, updated_at = ?3 WHERE item_id = ?1", params![item_id_s, name_owned, now])?;
+                    match kind {
+                        ItemKind::File => tx.execute(
+                            "UPDATE local_states SET sync_state = 'DIRTY', local_version = local_version + 1, \
+                             base_remote_version = COALESCE(base_remote_version, (SELECT remote_version FROM items WHERE item_id = ?1)), \
+                             cache_object_id = ?1, local_size_bytes = 0, local_modified_at = ?2, dirty_since = ?2, updated_at = ?2 WHERE item_id = ?1",
+                            params![item_id_s, now],
+                        )?,
+                        ItemKind::Directory => tx.execute("DELETE FROM local_states WHERE item_id = ?1", [&item_id_s])?,
+                    };
+                    Ok(Revival::Revived(item_id_s))
+                })
+                .await?;
+
+            match revival {
+                Revival::Nothing => return Ok(None),
+                Revival::DeleteInFlight => tokio::time::sleep(Duration::from_millis(50)).await,
+                Revival::Revived(item_id_s) => {
+                    if kind == ItemKind::File {
+                        self.cache.remove_dirty(&item_id_s)?;
+                        self.cache.begin_dirty_write(&item_id_s, None).await?;
+                    }
+                    return Ok(Some(parse_item_id(&item_id_s)));
+                }
+            }
+        }
+        Ok(None)
+    }
+
     /// Pasta remota onde um item criado em `item_id` iria parar: o próprio
     /// item se já existe na nuvem, senão o ancestral mais próximo que existe.
     /// `None` é a raiz do namespace.
@@ -437,13 +558,17 @@ impl SyncCore {
     /// chamada de rename sobre o mesmo item antes do dispatcher consumir a
     /// primeira atualiza o payload em vez de duplicar (SPEC §13.4
     /// "múltiplos renames → nome final").
+    ///
+    /// Como no `rename(2)`, um destino que já existe é substituído, a menos
+    /// que `replace` seja falso (`RENAME_NOREPLACE`).
     pub async fn rename_local_item(
         &self,
         old_parent_item_id: ItemId,
         old_name: &str,
         new_parent_item_id: ItemId,
         new_name: &str,
-    ) -> Result<(), SyncError> {
+        replace: bool,
+    ) -> Result<Renamed, SyncError> {
         let item = self.lookup_child(old_parent_item_id, old_name).await?.ok_or(SyncError::NotFound)?;
 
         // Antes de mexer no índice: aceitar aqui um move que o provedor depois
@@ -456,10 +581,27 @@ impl SyncCore {
         }
 
         self.ensure_children_loaded(new_parent_item_id).await?;
-        if let Some(existing) = self.lookup_child(new_parent_item_id, new_name).await? {
-            if existing.item_id != item.item_id {
+        let target = self.lookup_child(new_parent_item_id, new_name).await?.filter(|target| target.item_id != item.item_id);
+        if let Some(target) = target {
+            if !replace {
                 return Err(SyncError::AlreadyExists);
             }
+            match (item.kind, target.kind) {
+                (ItemKind::File, ItemKind::Directory) => return Err(SyncError::IsADirectory),
+                (ItemKind::Directory, ItemKind::File) => return Err(SyncError::NotADirectory),
+                (ItemKind::Directory, ItemKind::Directory) => {
+                    self.ensure_children_loaded(target.item_id).await?;
+                    if !self.list_children(target.item_id).await?.is_empty() {
+                        return Err(SyncError::NotEmpty);
+                    }
+                }
+                (ItemKind::File, ItemKind::File) => {
+                    if self.take_over_content(&item, &target).await? {
+                        return Ok(Renamed::Replaced { from: item.item_id, into: target.item_id });
+                    }
+                }
+            }
+            self.forget_replaced(&target).await?;
         }
 
         let item_id_s = item.item_id.to_string();
@@ -513,6 +655,51 @@ impl SyncCore {
             .await?;
         }
 
+        Ok(Renamed::Moved)
+    }
+
+    /// Salvar por cima (temporário + rename): o arquivo de destino fica, com
+    /// o conteúdo da origem como versão nova — na nuvem continua o mesmo
+    /// arquivo, com o histórico de versões e os links de compartilhamento.
+    /// Falso quando o destino não está na nuvem ou o conteúdo da origem não
+    /// está nesta máquina: aí a origem simplesmente toma o lugar dele.
+    async fn take_over_content(&self, source: &IndexedItem, target: &IndexedItem) -> Result<bool, SyncError> {
+        if target.remote_item_id.is_none() || target.source_layer == "LOCAL_ONLY" {
+            return Ok(false);
+        }
+        let Some(content) = self.local_content_path(source).await? else {
+            return Ok(false);
+        };
+
+        let dirty_path = self.cache.adopt_as_dirty(&target.item_id.to_string(), &content).await?;
+        let size = tokio::fs::metadata(&dirty_path).await?.len();
+        // `rename(2)` não muda a hora de modificação de quem se move.
+        let modified_at = source.modified_at_unix().unwrap_or_else(now_unix);
+        self.mark_dirty(target.item_id, target.remote_version.clone(), size, modified_at).await?;
+        self.discard(source).await?;
+        Ok(true)
+    }
+
+    /// Libera o nome de um destino substituído sem herdar o conteúdo. Uma
+    /// lápide `DELETED_LOCALLY` continuaria ocupando o nome que a origem
+    /// passa a usar, então o item sai do índice e a exclusão na nuvem segue
+    /// como operação sem item local.
+    async fn forget_replaced(&self, target: &IndexedItem) -> Result<(), SyncError> {
+        self.cancel_pending_operations_for_item(target.item_id).await?;
+        self.hard_delete_item(target.item_id).await?;
+        if let Some(remote_item_id) = &target.remote_item_id {
+            let priority = OperationClass::RemoteMutation.default_priority();
+            let payload = serde_json::json!({ "remote_item_id": remote_item_id }).to_string();
+            self.enqueue_operation(
+                None,
+                OperationType::DeleteItem,
+                format!("delete_replaced:{}:{}", self.ctx.namespace_id, remote_item_id),
+                priority.0,
+                None,
+                payload,
+            )
+            .await?;
+        }
         Ok(())
     }
 

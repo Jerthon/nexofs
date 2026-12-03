@@ -115,6 +115,16 @@ impl ContentCache {
         Ok(clean_path)
     }
 
+    /// Faz de `source` o conteúdo dirty de `cache_object_id`, no lugar do que
+    /// houver. Move em vez de copiar: quem ainda tem `source` aberto continua
+    /// escrevendo no conteúdo que agora é deste objeto.
+    pub async fn adopt_as_dirty(&self, cache_object_id: &str, source: &Path) -> Result<PathBuf, CacheError> {
+        tokio::fs::create_dir_all(&self.dirty_dir).await?;
+        let dirty_path = self.dirty_path(cache_object_id);
+        tokio::fs::rename(source, &dirty_path).await?;
+        Ok(dirty_path)
+    }
+
     /// Descarta a cópia dirty sem promovê-la — usado quando um item criado e
     /// apagado localmente antes de qualquer upload é coalescido a nada
     /// (SPEC §13.4).

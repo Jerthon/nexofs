@@ -141,7 +141,7 @@ async fn a_folder_without_change_tracking_is_relisted_once_its_listing_expires()
 
     // Rename local ainda na fila (sem dispatcher, como offline): a releitura
     // traz o nome antigo da nuvem e não pode desfazer o rename nem esconder o item.
-    h.core.rename_local_item(folder, "novo.txt", folder, "renomeado.txt").await.unwrap();
+    h.core.rename_local_item(folder, "novo.txt", folder, "renomeado.txt", true).await.unwrap();
     h.age_listing(folder, 3600).await;
     assert_eq!(names(h.core.list_children(folder).await.unwrap()), ["renomeado.txt"]);
 }
