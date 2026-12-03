@@ -170,12 +170,22 @@ function Modal({ title, onClose, children }: { title: string; onClose: () => voi
 /** T5-desktop ("nome/local da montagem"): abre o navegador só depois que o
  * usuário confirma nome e pasta — antes disso é só um formulário local, sem
  * nenhuma chamada ao daemon. */
-function AddAccountDialog({ onClose, onAdded }: { onClose: () => void; onAdded: () => void }) {
-  const [providerId, setProviderId] = useState<string>(CloudProviders[0].id);
+/** `relogin`: mesma conta de novo — o daemon reaproveita a montagem já
+ * existente e ignora nome/pasta, então esses campos nem aparecem. */
+function AddAccountDialog({
+  onClose,
+  onAdded,
+  relogin,
+}: {
+  onClose: () => void;
+  onAdded: () => void;
+  relogin?: { providerId: string; displayName: string };
+}) {
+  const [providerId, setProviderId] = useState<string>(relogin?.providerId ?? CloudProviders[0].id);
   const [displayName, setDisplayName] = useState("");
   const [mountPath, setMountPath] = useState("");
   const addAccount = useAction((provider: string, name: string, path: string) => api.addAccount(provider, path || undefined, name || undefined), {
-    successMessage: "Conta adicionada e montada.",
+    successMessage: relogin ? "Login refeito e conta montada." : "Conta adicionada e montada.",
     onSuccess: () => {
       onAdded();
       onClose();
@@ -185,6 +195,25 @@ function AddAccountDialog({ onClose, onAdded }: { onClose: () => void; onAdded: 
   async function pickFolder() {
     const chosen = await openFolderDialog({ directory: true, multiple: false, title: "Escolher pasta para a montagem" });
     if (typeof chosen === "string") setMountPath(chosen);
+  }
+
+  if (relogin) {
+    return (
+      <Modal title="Entrar novamente" onClose={onClose}>
+        <p className="hint">
+          O login de <strong>{relogin.displayName}</strong> expirou ou foi revogado. O navegador do sistema vai abrir para você entrar de novo — use a mesma conta
+          para ela voltar a montar no mesmo lugar.
+        </p>
+        <div className="actions modal-footer-actions">
+          <button onClick={onClose} disabled={addAccount.pending}>
+            Cancelar
+          </button>
+          <button className="btn-primary" onClick={() => addAccount.run(providerId, "", "")} disabled={addAccount.pending}>
+            {addAccount.pending ? "Aguardando login no navegador…" : "Entrar"}
+          </button>
+        </div>
+      </Modal>
+    );
   }
 
   return (
@@ -274,6 +303,7 @@ const MOUNT_STATE_LABELS: Record<string, string> = {
   MOUNTED: "Montada",
   UNMOUNTED: "Desmontada",
   MOUNTING: "Montando…",
+  AUTH_REQUIRED: "Requer login",
 };
 
 interface KebabMenuItem {
@@ -352,6 +382,7 @@ function KebabMenu({ items }: { items: KebabMenuItem[] }) {
 
 function AccountsAndNamespaces({ onAccountAdded }: { onAccountAdded: () => void }) {
   const [showAddDialog, setShowAddDialog] = useState(false);
+  const [reloginTarget, setReloginTarget] = useState<{ providerId: string; displayName: string } | null>(null);
   const accounts = useApiList<{ accounts: AccountSummary[] }>(api.accounts, []);
   const namespaces = useApiList<{ namespaces: NamespaceSummary[] }>(api.namespaces, ["NAMESPACE_MOUNTED", "NAMESPACE_UNMOUNTED"]);
 
@@ -392,9 +423,13 @@ function AccountsAndNamespaces({ onAccountAdded }: { onAccountAdded: () => void 
         </button>
       }
     >
-      {showAddDialog && (
+      {(showAddDialog || reloginTarget) && (
         <AddAccountDialog
-          onClose={() => setShowAddDialog(false)}
+          relogin={reloginTarget ?? undefined}
+          onClose={() => {
+            setShowAddDialog(false);
+            setReloginTarget(null);
+          }}
           onAdded={() => {
             reloadBoth();
             onAccountAdded();
@@ -418,6 +453,8 @@ function AccountsAndNamespaces({ onAccountAdded }: { onAccountAdded: () => void 
             {namespaces.data?.namespaces.map((ns) => {
               const account = accounts.data?.accounts.find((a) => a.account_id === ns.account_id);
               const isMounted = ns.mount_state === "MOUNTED";
+              const needsLogin = ns.mount_state === "AUTH_REQUIRED";
+              const badge = isMounted ? "badge-mounted" : needsLogin ? "badge-op-failedpermanent" : "badge-pin-online-only";
               return (
                 <tr key={ns.namespace_id}>
                   <td>{ns.display_name}</td>
@@ -426,7 +463,7 @@ function AccountsAndNamespaces({ onAccountAdded }: { onAccountAdded: () => void 
                     <code>{ns.mount_path}</code>
                   </td>
                   <td>
-                    <span className={`badge ${isMounted ? "badge-mounted" : "badge-pin-online-only"}`}>{MOUNT_STATE_LABELS[ns.mount_state] ?? ns.mount_state}</span>
+                    <span className={`badge ${badge}`}>{MOUNT_STATE_LABELS[ns.mount_state] ?? ns.mount_state}</span>
                   </td>
                   <td className="actions">
                     <KebabMenu
@@ -439,7 +476,12 @@ function AccountsAndNamespaces({ onAccountAdded }: { onAccountAdded: () => void 
                               { label: "Excluir conta…", onClick: () => confirmDelete(ns.display_name, ns.account_id), disabled: deleteAction.pending, danger: true },
                             ]
                           : [
-                              { label: "Remontar", onClick: () => remountAction.run(ns.account_id), disabled: remountAction.pending },
+                              needsLogin
+                                ? {
+                                    label: "Entrar novamente",
+                                    onClick: () => setReloginTarget({ providerId: account?.provider_id ?? CloudProviders[0].id, displayName: ns.display_name }),
+                                  }
+                                : { label: "Remontar", onClick: () => remountAction.run(ns.account_id), disabled: remountAction.pending },
                               { label: "Excluir conta…", onClick: () => confirmDelete(ns.display_name, ns.account_id), disabled: deleteAction.pending, danger: true },
                             ]
                       }

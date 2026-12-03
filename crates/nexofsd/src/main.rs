@@ -20,6 +20,19 @@ use std::sync::Arc;
 /// para fora deste módulo).
 type ProviderRegistry = HashMap<String, Arc<dyn CloudProvider>>;
 
+/// Separa "precisa de login" das demais falhas de montagem: é a única que a
+/// interface resolve sozinha, refazendo o login da mesma conta.
+#[derive(Debug)]
+struct LoginRequired;
+
+impl std::fmt::Display for LoginRequired {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("login expirado ou ausente — use \"Entrar novamente\" na aba Contas (ou NEXOFS_ADD_ACCOUNT=1 no terminal)")
+    }
+}
+
+impl std::error::Error for LoginRequired {}
+
 /// Mantém vivos os recursos de uma conta montada — dropar `session`
 /// desmonta o FUSE; abortar `maintenance` para a manutenção periódica.
 struct MountedAccount {
@@ -60,9 +73,10 @@ async fn main() -> anyhow::Result<()> {
     // baseado em variável de ambiente — "onedrive" por padrão, para não
     // mudar o comportamento de quem já usava isso antes do Google Drive
     // existir.
-    let existing_accounts = bootstrap::list_all_accounts(&store).await?;
-    let should_add_account = existing_accounts.is_empty() || std::env::var("NEXOFS_ADD_ACCOUNT").is_ok();
-    if should_add_account {
+    // Só com pedido explícito: como serviço, sem nenhuma conta, abrir o
+    // navegador sozinho no boot surpreende — a interface faz isso por
+    // "Adicionar conta" com o daemon já no ar.
+    if std::env::var("NEXOFS_ADD_ACCOUNT").is_ok() {
         let provider_id = std::env::var("NEXOFS_ADD_ACCOUNT_PROVIDER").unwrap_or_else(|_| "onedrive".to_string());
         let provider = providers
             .get(&provider_id)
@@ -75,7 +89,7 @@ async fn main() -> anyhow::Result<()> {
 
     let accounts = bootstrap::list_all_accounts(&store).await?;
     if accounts.is_empty() {
-        anyhow::bail!("nenhuma conta configurada — defina NEXOFS_ADD_ACCOUNT=1 para adicionar a primeira");
+        tracing::info!("nenhuma conta configurada — adicione uma pela interface (Contas → Adicionar conta)");
     }
 
     // Governor e cache são compartilhados entre contas: RateScope já inclui
@@ -97,27 +111,35 @@ async fn main() -> anyhow::Result<()> {
     // falha) não é remontada sozinha na inicialização — ela só volta a
     // aparecer, sem FUSE nenhum, para que a UI ofereça "remontar".
     let mut unmounted_accounts = Vec::new();
+    let mut login_required_accounts = Vec::new();
     for account in accounts {
         let Some(provider) = providers.get(&account.provider_id) else {
             tracing::error!(conta = %account.display_name, provider = %account.provider_id, "provedor desconhecido para esta conta — pulando");
             continue;
         };
-        match bootstrap::find_namespace_for_account(&store, account.account_id).await? {
+        let namespace = match bootstrap::find_namespace_for_account(&store, account.account_id).await? {
             Some(ns) if ns.mount_state == "UNMOUNTED" => {
                 tracing::info!(conta = %account.display_name, "conta desmontada explicitamente — pulando montagem na inicialização");
                 unmounted_accounts.push((account, ns));
                 continue;
             }
-            _ => {}
-        }
+            other => other,
+        };
         match mount_account(&store, provider, &paths, governor.clone(), event_bus.clone(), cache_max_bytes, account.account_id, &account.display_name).await {
             Ok(handle) => mounted.push(handle),
+            Err(err) if err.is::<LoginRequired>() => {
+                tracing::warn!(conta = %account.display_name, "login necessário — a conta aparece na interface com \"Entrar novamente\"");
+                login_required_accounts.push((account, namespace));
+            }
             Err(err) => tracing::error!(conta = %account.display_name, %err, "falha ao montar esta conta — as demais continuam"),
         }
     }
 
-    if mounted.is_empty() && unmounted_accounts.is_empty() {
-        anyhow::bail!("nenhuma conta pôde ser montada");
+    // Sem nenhuma conta montada o daemon continua no ar: encerrar aqui
+    // deixava o systemd num loop de reinício e a interface sem API para
+    // refazer o login — a única saída era o terminal.
+    if mounted.is_empty() {
+        tracing::warn!("nenhuma conta montada — o serviço segue no ar aguardando a interface");
     }
 
     for account in &mounted {
@@ -151,6 +173,22 @@ async fn main() -> anyhow::Result<()> {
             mount_path: ns.mount_path.to_string_lossy().to_string(),
             mount_state: "UNMOUNTED".to_string(),
         });
+        account_summaries.push(nexofs_local_api::AccountSummary {
+            account_id: account.account_id,
+            provider_id: account.provider_id.clone(),
+            display_name: account.display_name.clone(),
+        });
+    }
+    for (account, ns) in &login_required_accounts {
+        if let Some(ns) = ns {
+            namespace_summaries.push(nexofs_local_api::NamespaceSummary {
+                namespace_id: ns.namespace_id,
+                account_id: account.account_id,
+                display_name: ns.display_name.clone(),
+                mount_path: ns.mount_path.to_string_lossy().to_string(),
+                mount_state: "AUTH_REQUIRED".to_string(),
+            });
+        }
         account_summaries.push(nexofs_local_api::AccountSummary {
             account_id: account.account_id,
             provider_id: account.provider_id.clone(),
@@ -481,7 +519,7 @@ async fn mount_account(
 ) -> anyhow::Result<MountedAccount> {
     let authenticated = bootstrap::try_refresh_session(provider.as_ref(), &account_id.to_string())
         .await?
-        .ok_or_else(|| anyhow::anyhow!("refresh token ausente ou inválido — reautentique com NEXOFS_ADD_ACCOUNT=1"))?;
+        .ok_or(LoginRequired)?;
 
     let account_ctx = ProviderAccountContext {
         account_id,
