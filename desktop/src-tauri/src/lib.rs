@@ -283,6 +283,16 @@ async fn control_service(action: ServiceAction) -> Result<(), String> {
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     tauri::Builder::default()
+        // Primeiro plugin de propósito: a segunda execução sai antes de
+        // criar janela ou outro ícone na bandeja; a já aberta (talvez
+        // escondida na bandeja) volta para a frente.
+        .plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| {
+            if let Some(window) = app.get_webview_window("main") {
+                let _ = window.unminimize();
+                let _ = window.show();
+                let _ = window.set_focus();
+            }
+        }))
         .plugin(tauri_plugin_shell::init())
         .plugin(tauri_plugin_dialog::init())
         .manage(AppState { client: api_client().expect("XDG_RUNTIME_DIR deve estar definido numa sessão desktop normal") })

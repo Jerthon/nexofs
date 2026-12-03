@@ -92,7 +92,7 @@ As mesmas variáveis também funcionam em tempo de *execução* como override (�
 
 ### Interface desktop
 
-Abra "NexoFS" no menu de aplicativos, clique em **+ Adicionar conta**, escolha o provedor, o ponto de montagem e autentique. A janela some para a bandeja do sistema ao fechar — a sincronização continua em segundo plano via `nexofsd`. O estado do serviço aparece no canto superior direito; a aba **Serviço** mostra o log recente dele e permite iniciá-lo, pará-lo ou reiniciá-lo (equivalente a `systemctl --user start|stop|restart nexofsd.service`).
+Abra "NexoFS" no menu de aplicativos, clique em **+ Adicionar conta**, escolha o provedor, o ponto de montagem e autentique. A janela some para a bandeja do sistema ao fechar — a sincronização continua em segundo plano via `nexofsd`. O estado do serviço aparece no canto superior direito; a aba **Serviço** mostra o log recente dele e permite iniciá-lo, pará-lo ou reiniciá-lo (equivalente a `systemctl --user start|stop|restart nexofsd.service`). Abrir o app de novo só traz a janela já aberta para a frente.
 
 ### CLI
 
