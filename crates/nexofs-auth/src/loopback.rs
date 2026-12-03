@@ -5,11 +5,9 @@ use crate::error::AuthError;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpListener;
 
-/// Página de confirmação pós-login (SPEC §4.2). Fecha sozinha 3s depois de
-/// carregar — `window.close()` só funciona em abas abertas por script (é
-/// exatamente o caso aqui: o navegador abriu isto a partir do redirect do
-/// fluxo OAuth), então o botão "Fechar" fica de reforço para quando o
-/// navegador bloquear o fechamento automático.
+/// Página de confirmação pós-login (SPEC §4.2). Sem botão de fechar: os
+/// navegadores bloqueiam `window.close()` em abas abertas pelo sistema
+/// (`xdg-open`), então o texto só orienta a fechar manualmente.
 const SUCCESS_BODY: &str = include_str!("loopback_success.html");
 
 const ERROR_BODY: &str = include_str!("loopback_error.html");

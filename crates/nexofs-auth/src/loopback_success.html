@@ -45,22 +45,11 @@
     color: transparent;
   }
   p {
-    margin: 0 0 1.5rem;
+    margin: 0;
     font-size: 0.92rem;
     color: #5b6270;
     line-height: 1.5;
   }
-  button {
-    font: inherit;
-    font-weight: 600;
-    border: none;
-    border-radius: 8px;
-    padding: 0.6rem 1.4rem;
-    background: #2f6fed;
-    color: white;
-    cursor: pointer;
-  }
-  button:hover { background: #2557c0; }
 </style>
 </head>
 <body>
@@ -71,18 +60,7 @@
       </svg>
     </div>
     <h1>NexoFS</h1>
-    <p>Login concluído. Você já pode voltar ao NexoFS e fechar esta aba manualmente.</p>
-    <button onclick="window.close()">Fechar esta aba</button>
+    <p>Login concluído. Você já pode fechar esta aba e voltar ao NexoFS.</p>
   </div>
-  <script>
-    // Fecha sozinha só quando o navegador permite (ex.: esta aba foi aberta
-    // por outra página via `window.open`) — a maioria dos navegadores
-    // bloqueia `window.close()` em qualquer aba que eles mesmos abriram a
-    // partir de uma URL do sistema (é o caso daqui, via `xdg-open`), por
-    // segurança contra páginas fechando abas que não abriram. Não há
-    // contorno confiável em JavaScript para isso; por isso nenhum texto
-    // acima promete fechamento automático.
-    window.close();
-  </script>
 </body>
 </html>
