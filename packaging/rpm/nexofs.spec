@@ -1,5 +1,5 @@
 Name:           nexofs
-Version:        0.1.2
+Version:        0.1.3
 Release:        1%{?dist}
 Summary:        Sistema de arquivos multi-nuvem (FUSE)
 
@@ -83,6 +83,32 @@ install -Dm644 desktop/src-tauri/icons/icon.png %{buildroot}%{_datadir}/icons/hi
 %systemd_user_postun_with_restart nexofsd.service
 
 %changelog
+* Fri Dec 04 2026 NexoFS <noreply@nexofs.dev> - 0.1.3-1
+- Google Drive: arquivos com o mesmo nome na mesma pasta aparecem
+  numerados ("Ata (2).pdf") em vez de gerar conflitos falsos, e os
+  conflitos falsos já abertos se fecham sozinhos ao atualizar.
+- Google Drive: Documentos, Planilhas e Apresentações do Google aparecem
+  na pasta, mas abrem só no navegador; a pasta raiz deixou de ficar
+  lenta por causa deles.
+- Google Drive: editar, mover ou apagar um arquivo que já existia na
+  nuvem falhava sempre; agora funciona e altera exatamente o arquivo
+  editado, mesmo quando há outro com o mesmo nome.
+- Google Drive: a conta aparece como "Sem acesso", com a mensagem do
+  Google, quando o provedor recusa todas as chamadas.
+- OneDrive: os atalhos para pastas de grupos e sites ("Adicionar atalho
+  a Meus arquivos") aparecem. Contas já conectadas pedem login uma vez
+  para aceitar a permissão nova.
+- Explorador de arquivos: as pastas abrem sem esperar downloads em
+  andamento, e arquivos que não estão nesta máquina mostram a miniatura
+  gerada pela nuvem, sem serem baixados.
+- LibreOffice, gedit e o "Substituir" do Nautilus salvam normalmente
+  (antes davam "Arquivo existe").
+- Login expirado não derruba mais o serviço: a conta aparece como
+  "Requer login" e o menu dela oferece "Entrar novamente".
+- Interface: uma única janela do app; exclusões exportadas e importadas
+  no formato do .gitignore; conflitos mostram a conta e o "Resolver"
+  exige escolher o que fazer; botão "Limpar log" na aba Serviço.
+- Excluir uma conta grande deixou de levar horas.
 * Fri Oct 02 2026 NexoFS <noreply@nexofs.dev> - 0.1.2-1
 - Corrige o daemon não subindo ("UNIQUE constraint failed:
   namespaces.mount_path") quando o Microsoft Graph passa a devolver o ID
