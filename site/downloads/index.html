@@ -41,9 +41,18 @@
 
     <div class="card" style="max-width:720px; margin:0 auto 20px;">
       <h3 style="display:flex; align-items:center; gap:10px;">
-        v0.1.2
+        v0.1.3
         <span class="chip" style="padding:3px 10px; font-size:0.75rem;">mais recente</span>
       </h3>
+      <p>No Google Drive, arquivos com o mesmo nome na mesma pasta aparecem numerados em vez de gerar conflitos falsos, Documentos, Planilhas e Apresentações do Google não deixam mais a pasta lenta (eles abrem no navegador) e editar arquivos que já existiam na nuvem passou a funcionar. No OneDrive, aparecem os atalhos para pastas de grupos e sites. O explorador abre pastas sem esperar downloads e mostra miniaturas geradas pela nuvem, o LibreOffice salva normalmente e um login expirado não derruba mais o serviço.</p>
+      <div class="hero-actions" style="justify-content:flex-start; margin-top:16px;">
+        <a class="btn btn-primary" href="0.1.3/nexofs_0.1.3-1_amd64.deb">.deb — Ubuntu/Debian</a>
+        <a class="btn btn-ghost" href="0.1.3/nexofs-0.1.3-1.fc40.x86_64.rpm">.rpm — Fedora/RHEL</a>
+      </div>
+    </div>
+
+    <div class="card" style="max-width:720px; margin:0 auto 20px;">
+      <h3>v0.1.2</h3>
       <p>Corrige o daemon que deixava de subir ("UNIQUE constraint failed: namespaces.mount_path") quando a Microsoft passou a devolver o ID do drive de contas OneDrive pessoais em maiúsculas. A interface gráfica ganhou a aba <strong>Serviço</strong>: mostra o estado do <code>nexofsd</code> e o log recente, e permite iniciar, parar ou reiniciar o serviço, sempre com confirmação antes.</p>
       <div class="hero-actions" style="justify-content:flex-start; margin-top:16px;">
         <a class="btn btn-primary" href="0.1.2/nexofs_0.1.2-1_amd64.deb">.deb — Ubuntu/Debian</a>

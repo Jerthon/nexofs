@@ -55,10 +55,10 @@ Pacotes `.deb` (Ubuntu/Debian) e `.rpm` (Fedora/RHEL) com tudo num único instal
 
 ```bash
 # Debian/Ubuntu
-sudo apt install ./site/downloads/0.1.1/nexofs_0.1.1-1_amd64.deb
+sudo apt install ./site/downloads/0.1.3/nexofs_0.1.3-1_amd64.deb
 
 # Fedora/RHEL
-sudo dnf install ./site/downloads/0.1.1/nexofs-0.1.1-1.fc44.x86_64.rpm
+sudo dnf install ./site/downloads/0.1.3/nexofs-0.1.3-1.fc40.x86_64.rpm
 ```
 
 ## Build a partir do código-fonte
