@@ -216,6 +216,7 @@ impl SyncCore {
         let provider = self.provider.clone();
         let namespace_remote_id = self.ctx.namespace_remote_id.clone();
         let name = item.name.clone();
+        let remote_item_id = item.remote_item_id.clone().map(RemoteItemId::from);
         let priority = OperationClass::Upload.default_priority();
 
         let result = self
@@ -230,6 +231,7 @@ impl SyncCore {
                         base_remote_version,
                         content: Box::pin(file),
                         resumable_session_token: None,
+                        remote_item_id,
                     })
                     .await
             })

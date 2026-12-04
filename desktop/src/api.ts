@@ -21,6 +21,9 @@ export interface NamespaceSummary {
   display_name: string;
   mount_path: string;
   mount_state: string;
+  /** Mensagem do provedor quando ele recusa todas as chamadas da conta (ex.:
+   * API desativada no projeto do Google Cloud); `null` quando funciona. */
+  provider_problem: string | null;
 }
 
 export interface OperationSummary {
@@ -49,6 +52,7 @@ export interface OperationsQuery {
 
 export interface ConflictSummary {
   conflict_id: string;
+  namespace_id: string;
   item_id: string;
   item_name: string | null;
   item_path: string | null;
@@ -91,6 +95,12 @@ export interface IgnoreRule {
   rule_id: string;
   tier: string;
   pattern: string;
+}
+
+/** `skipped`: padrões que já existiam ou se repetiam no arquivo. */
+export interface IgnoreImport {
+  added: number;
+  skipped: number;
 }
 
 export interface IgnoreProfileSuggestion {
@@ -143,6 +153,10 @@ export const api = {
   ignoreRules: (namespaceId: string) => invoke<{ rules: IgnoreRule[] }>("get_ignore_rules", { namespaceId }),
   addIgnoreRule: (namespaceId: string, pattern: string) => invoke("add_ignore_rule", { namespaceId, pattern }),
   removeIgnoreRule: (namespaceId: string, ruleId: string) => invoke("remove_ignore_rule", { namespaceId, ruleId }),
+  /** `null` quando a pessoa cancela o diálogo; senão, onde o arquivo foi salvo. */
+  exportIgnoreRules: (namespaceId: string) => invoke<string | null>("export_ignore_rules", { namespaceId }),
+  /** `null` quando a pessoa cancela o diálogo. */
+  importIgnoreRules: (namespaceId: string) => invoke<IgnoreImport | null>("import_ignore_rules", { namespaceId }),
   ignoreProfileSuggestions: (namespaceId: string) =>
     invoke<{ suggestions: IgnoreProfileSuggestion[] }>("ignore_profile_suggestions", { namespaceId }),
   applyIgnoreProfile: (namespaceId: string, manifestFile: string) => invoke("apply_ignore_profile", { namespaceId, manifestFile }),

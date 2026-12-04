@@ -12,6 +12,7 @@ mod disk_pressure;
 mod dispatch;
 pub use diagnostics::NamespaceDiagnostics;
 mod ignore;
+pub use ignore::IgnoreImport;
 mod journal;
 pub use journal::{OperationsFilter, OperationsPage};
 mod pin;
@@ -30,7 +31,7 @@ use nexofs_domain::{AccountId, ItemId, NamespaceId, ProviderId, RemoteItemId};
 use nexofs_metadata_store::MetadataStore;
 use nexofs_provider_api::{
     ChangeCursor, CloudProvider, CreateCursorRequest, DownloadRequest, ItemKind,
-    ListChangesRequest, ListChildrenRequest, RemoteChange, RemoteItem, SecretToken,
+    ListChangesRequest, ListChildrenRequest, RemoteChange, RemoteItem, SecretToken, ThumbnailRequest,
 };
 use rusqlite::{params, OptionalExtension};
 use std::collections::HashMap;
@@ -52,6 +53,38 @@ const ACTIVITY_MIN_INTERVAL: Duration = Duration::from_secs(30);
 /// aplica normalmente" em vez de recusar a atualização.
 fn version_ordinal(version: Option<&str>) -> Option<i64> {
     version?.rsplit(',').next()?.trim().parse::<i64>().ok()
+}
+
+/// O Google Drive aceita dois itens com o mesmo nome na mesma pasta, ou
+/// nomes que só diferem em maiúsculas; um sistema de arquivos não. O primeiro
+/// fica com o nome da nuvem e os outros ganham " (2)", " (3)"... só no índice
+/// local: o nome na nuvem não muda.
+fn free_sibling_name(conn: &rusqlite::Connection, namespace_id: &str, parent_id: &str, remote_id: &str, name: &str, is_directory: bool) -> rusqlite::Result<String> {
+    let taken = |candidate: &str| -> rusqlite::Result<bool> {
+        conn.query_row(
+            "SELECT EXISTS(SELECT 1 FROM items WHERE namespace_id = ?1 AND parent_item_id = ?2 AND normalized_name = ?3 AND remote_state <> 'DELETED' AND remote_item_id IS NOT ?4)",
+            params![namespace_id, parent_id, candidate.to_lowercase(), remote_id],
+            |row| row.get(0),
+        )
+    };
+    if !taken(name)? {
+        return Ok(name.to_string());
+    }
+    let (stem, extension) = match name.rsplit_once('.') {
+        Some((stem, extension)) if !is_directory && !stem.is_empty() && !extension.is_empty() => (stem, Some(extension)),
+        _ => (name, None),
+    };
+    let mut n = 2;
+    loop {
+        let candidate = match extension {
+            Some(extension) => format!("{stem} ({n}).{extension}"),
+            None => format!("{stem} ({n})"),
+        };
+        if !taken(&candidate)? {
+            return Ok(candidate);
+        }
+        n += 1;
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -108,6 +141,7 @@ pub struct SyncCore {
     // de rede real já corrige para `false` em vez de esperar um estado
     // inicial pessimista sem necessidade.
     online: std::sync::atomic::AtomicBool,
+    provider_problem: Mutex<Option<String>>,
     // T3-04/SPEC §16.2 ("5 segundos sem nova escrita"): uma tarefa agendada
     // por item dirty, reagendada (abortando a anterior) a cada novo `write`
     // — só dispara `stabilize_upload` se nenhuma escrita nova chegar dentro
@@ -163,6 +197,7 @@ impl SyncCore {
             active_directories: Mutex::new(HashMap::new()),
             last_activity_refresh_at: Mutex::new(None),
             online: std::sync::atomic::AtomicBool::new(true),
+            provider_problem: Mutex::new(None),
             write_idle_debounce: Mutex::new(HashMap::new()),
             storm_tracker: Mutex::new(storm::StormTracker::default()),
             runtime_handle: tokio::runtime::Handle::current(),
@@ -420,46 +455,38 @@ impl SyncCore {
         let namespace_id_s = self.ctx.namespace_id.to_string();
         let parent_id_s = parent_item_id.to_string();
         let remote_id_s = remote_item.remote_item_id.0.clone();
-        let name = remote_item.name.clone();
-        let normalized = name.to_lowercase();
+        let remote_name = remote_item.name.clone();
         let kind_s = item_kind_to_sql(remote_item.kind);
+        let is_directory = remote_item.kind == ItemKind::Directory;
         let size = remote_item.size_bytes as i64;
+        let mime_type = remote_item.mime_type.clone();
         let version = remote_item.remote_version.clone();
         let content_version = remote_item.remote_content_version.clone();
         let modified_at = remote_item.remote_modified_at_unix;
         let now = now_unix();
 
-        // T4-07 generalizado (bug real de produção): não é só um item
-        // `LocalOnly` sob regra de exclusão que não pode ser silenciosamente
-        // sobrescrito por um item remoto recém-descoberto de mesmo nome —
-        // qualquer item comum criado localmente e ainda não enviado
-        // (`remote_item_id IS NULL`) também ocupa a mesma vaga
-        // `(pasta, nome)`. Sem esta checagem, o `INSERT`/`UPDATE` abaixo
-        // batia direto na constraint `UNIQUE(namespace_id, parent_item_id,
-        // normalized_name)` — e como isso propagava um erro pra fora do
-        // laço de `apply_changes_from`, o cursor de mudanças nunca avançava
-        // passado esse ponto: a sincronização da conta inteira ficava
-        // travada para sempre, não só este item. Vira colisão estruturada
-        // em vez disso — a mudança remota é reaplicada normalmente quando a
+        // T4-07 generalizado (bug real de produção): um item criado
+        // localmente e ainda não enviado (`remote_item_id IS NULL`) ocupa a
+        // vaga `(pasta, nome)`; sobrescrevê-lo perderia o conteúdo local.
+        // Vira colisão estruturada — a mudança remota é reaplicada quando a
         // pasta pai for relistada, então pular aqui não perde informação.
-        let colliding_item: Option<String> = self
+        let colliding_local_item: Option<String> = self
             .store
             .read({
                 let namespace_id_s = namespace_id_s.clone();
                 let parent_id_s = parent_id_s.clone();
-                let normalized = normalized.clone();
-                let remote_id_s = remote_id_s.clone();
+                let normalized = remote_name.to_lowercase();
                 move |conn| {
                     conn.query_row(
-                        "SELECT item_id FROM items WHERE namespace_id = ?1 AND parent_item_id = ?2 AND normalized_name = ?3 AND remote_state <> 'DELETED' AND (remote_item_id IS NULL OR remote_item_id <> ?4)",
-                        params![namespace_id_s, parent_id_s, normalized, remote_id_s],
+                        "SELECT item_id FROM items WHERE namespace_id = ?1 AND parent_item_id = ?2 AND normalized_name = ?3 AND remote_state <> 'DELETED' AND remote_item_id IS NULL",
+                        params![namespace_id_s, parent_id_s, normalized],
                         |row| row.get(0),
                     )
                     .optional()
                 }
             })
             .await?;
-        if let Some(colliding_item_id) = colliding_item {
+        if let Some(colliding_item_id) = colliding_local_item {
             self.record_conflict(
                 parse_item_id(&colliding_item_id),
                 nexofs_domain::states::ConflictType::LocalOnlyRemoteCollision,
@@ -471,6 +498,8 @@ impl SyncCore {
 
         self.store
             .write(move |tx| {
+                let name = free_sibling_name(tx, &namespace_id_s, &parent_id_s, &remote_id_s, &remote_name, is_directory)?;
+                let normalized = name.to_lowercase();
                 let existing_id: Option<String> = tx
                     .query_row(
                         "SELECT item_id FROM items WHERE namespace_id = ?1 AND remote_item_id = ?2",
@@ -504,17 +533,17 @@ impl SyncCore {
                         };
                         if !is_stale {
                             tx.execute(
-                                "UPDATE items SET parent_item_id=?1, name=?2, normalized_name=?3, item_type=?4, size_bytes=?5, remote_version=?6, remote_content_version=?7, remote_modified_at=?8, remote_state='PRESENT', updated_at=?9 WHERE item_id=?10",
-                                params![parent_id_s, name, normalized, kind_s, size, version, content_version, modified_at, now, id],
+                                "UPDATE items SET parent_item_id=?1, name=?2, normalized_name=?3, item_type=?4, size_bytes=?5, mime_type=?6, remote_version=?7, remote_content_version=?8, remote_modified_at=?9, remote_state='PRESENT', updated_at=?10 WHERE item_id=?11",
+                                params![parent_id_s, name, normalized, kind_s, size, mime_type, version, content_version, modified_at, now, id],
                             )?;
                         }
                     }
                     None => {
                         let new_id = uuid::Uuid::new_v4().to_string();
                         tx.execute(
-                            "INSERT INTO items (item_id, namespace_id, remote_item_id, parent_item_id, name, normalized_name, item_type, size_bytes, remote_version, remote_content_version, remote_modified_at, children_state, remote_state, source_layer, created_at, updated_at) \
-                             VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,'UNKNOWN','PRESENT','REMOTE',?12,?12)",
-                            params![new_id, namespace_id_s, remote_id_s, parent_id_s, name, normalized, kind_s, size, version, content_version, modified_at, now],
+                            "INSERT INTO items (item_id, namespace_id, remote_item_id, parent_item_id, name, normalized_name, item_type, size_bytes, mime_type, remote_version, remote_content_version, remote_modified_at, children_state, remote_state, source_layer, created_at, updated_at) \
+                             VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,'UNKNOWN','PRESENT','REMOTE',?13,?13)",
+                            params![new_id, namespace_id_s, remote_id_s, parent_id_s, name, normalized, kind_s, size, mime_type, version, content_version, modified_at, now],
                         )?;
                     }
                 }
@@ -607,6 +636,27 @@ impl SyncCore {
         self.local_content_path(&item).await
     }
 
+    /// Miniatura gerada pelo provedor, sem baixar o arquivo. `None` quando o
+    /// provedor não tem miniatura ou o item ainda não existe na nuvem.
+    pub async fn fetch_thumbnail(&self, item_id: ItemId, max_side: u32) -> Result<Option<Vec<u8>>, SyncError> {
+        let item = self.get_item(item_id).await?.ok_or(SyncError::NotFound)?;
+        let Some(remote_item_id) = item.remote_item_id else {
+            return Ok(None);
+        };
+        let account = self.account_ctx.read().await.clone();
+        let namespace_remote_id = self.ctx.namespace_remote_id.clone();
+        let provider = self.provider.clone();
+        let class = OperationClass::Thumbnail;
+        let thumbnail = self
+            .execute_governed(self.rate_scope(class), class.default_priority(), move || async move {
+                provider
+                    .fetch_thumbnail(ThumbnailRequest { account, namespace_remote_id, remote_item_id: RemoteItemId::from(remote_item_id), max_side })
+                    .await
+            })
+            .await?;
+        Ok(thumbnail)
+    }
+
     async fn local_content_path(&self, item: &IndexedItem) -> Result<Option<PathBuf>, SyncError> {
         if item.kind == ItemKind::Directory {
             return Err(SyncError::InvalidOperation("não é possível ler um diretório como arquivo"));
@@ -658,6 +708,12 @@ impl SyncCore {
             .remote_item_id
             .clone()
             .ok_or(SyncError::InvalidOperation("item local ainda sem contrapartida remota"))?;
+
+        // Gerenciadores de arquivos abrem cada arquivo sem extensão para
+        // descobrir o tipo; ir à rede só para ouvir "não dá" travava a pasta.
+        if !self.provider.can_download(self.mime_type_of(item_id).await?.as_deref()) {
+            return Err(SyncError::NotDownloadable);
+        }
 
         // SPEC §19.4 item 3: antes de gastar qualquer banda, não depois.
         self.refuse_if_hydration_too_large_for_emergency(item.size_bytes)?;
@@ -714,6 +770,15 @@ impl SyncCore {
             .await?;
 
         Ok(path)
+    }
+
+    async fn mime_type_of(&self, item_id: ItemId) -> Result<Option<String>, SyncError> {
+        let item_id_s = item_id.to_string();
+        Ok(self
+            .store
+            .read(move |conn| conn.query_row("SELECT mime_type FROM items WHERE item_id = ?1", [item_id_s], |row| row.get(0)).optional())
+            .await?
+            .flatten())
     }
 
     /// Estado de hidratação atual (`HYDRATED`, `EVICTED`, ...) ou `None`

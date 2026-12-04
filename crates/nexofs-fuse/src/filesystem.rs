@@ -11,6 +11,8 @@ use libc::{EIO, EISDIR, ENOENT};
 use nexofs_domain::inode::stable_inode;
 use nexofs_domain::{AccountId, ItemId, NamespaceId, ProviderId};
 use nexofs_provider_api::{ItemKind, ProviderErrorKind};
+use crate::activity::BackgroundReader;
+use crate::thumbnails::Thumbnails;
 use nexofs_sync_core::{IndexedItem, Renamed, SyncCore, SyncError};
 use std::collections::HashMap;
 use std::ffi::OsStr;
@@ -33,6 +35,7 @@ pub struct NexoFsFilesystem {
 
 struct Shared {
     core: Arc<SyncCore>,
+    thumbnails: Arc<Thumbnails>,
     root_item_id: ItemId,
     provider_id: ProviderId,
     account_id: AccountId,
@@ -68,12 +71,14 @@ impl NexoFsFilesystem {
         provider_id: ProviderId,
         account_id: AccountId,
         namespace_id: NamespaceId,
+        thumbnails: Arc<Thumbnails>,
     ) -> Self {
         let mut inode_to_item = HashMap::new();
         inode_to_item.insert(ROOT_INODE, root_item_id);
 
         let shared = Shared {
             core,
+            thumbnails,
             root_item_id,
             provider_id,
             account_id,
@@ -200,6 +205,7 @@ fn errno_for(err: &SyncError) -> i32 {
         SyncError::NotADirectory => libc::ENOTDIR,
         SyncError::IsADirectory => EISDIR,
         SyncError::CrossDevice => libc::EXDEV,
+        SyncError::NotDownloadable => libc::EOPNOTSUPP,
         // FR-OFF-004: um placeholder sem rede para hidratar não pode
         // virar `EIO` — a aplicação (e o usuário) leria isso como disco/
         // arquivo corrompido, quando na verdade é só falta de
@@ -379,18 +385,21 @@ impl Filesystem for NexoFsFilesystem {
         // hidratar somente-leitura — permite `echo >> arquivo_remoto` sem
         // um `write()` anterior que dispare o COW por conta própria.
         let writable = (flags & libc::O_ACCMODE) != libc::O_RDONLY;
-        let background_reader = !writable && crate::activity::reads_content_in_background(req.pid());
+        let background_reader = if writable { None } else { crate::activity::background_reader(req.pid()) };
 
         let shared = self.shared.clone();
         self.rt.spawn(async move {
             let hydrate_result = if writable {
                 shared.core.begin_write(item_id).await
-            } else if background_reader {
-                // O arquivo aparece só pela referência (ícone genérico) até
-                // alguém abri-lo de verdade.
+            } else if let Some(reader) = background_reader {
+                // Baixar o arquivo só para a miniatura sairia caro: o gerador
+                // recebe a recusa, e a miniatura vem pronta do provedor.
                 match shared.core.open_if_local(item_id).await {
                     Ok(Some(path)) => Ok(path),
                     Ok(None) => {
+                        if reader == BackgroundReader::Thumbnailer {
+                            shared.thumbnails.request(&shared.core, item_id);
+                        }
                         reply.error(libc::EACCES);
                         return;
                     }

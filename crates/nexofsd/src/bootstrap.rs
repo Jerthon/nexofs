@@ -232,6 +232,18 @@ pub async fn store_refresh_token(account_id: AccountId, refresh_token: SecretTok
     Ok(())
 }
 
+pub async fn mount_paths_of(store: &MetadataStore, account_id: AccountId) -> anyhow::Result<Vec<PathBuf>> {
+    let account_id_s = account_id.to_string();
+    let paths: Vec<String> = store
+        .read(move |conn| {
+            let mut stmt = conn.prepare("SELECT mount_path FROM namespaces WHERE account_id = ?1")?;
+            let rows = stmt.query_map([account_id_s], |row| row.get(0))?;
+            rows.collect()
+        })
+        .await?;
+    Ok(paths.into_iter().map(PathBuf::from).collect())
+}
+
 /// Namespace já indexado anteriormente, com o ponto de montagem que foi
 /// gravado da última vez — nunca recalculado a partir do padrão, para que
 /// uma mudança de `mount_path` (manual hoje, por UI/CLI futuramente,

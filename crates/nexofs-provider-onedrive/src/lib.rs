@@ -219,6 +219,8 @@ impl OneDriveProvider {
             base_remote_version,
             mut content,
             resumable_session_token,
+            // Nomes são únicos numa pasta do OneDrive: o caminho já aponta o item.
+            remote_item_id: _,
         } = request;
 
         let (drive, parent) = parent_target(&namespace_remote_id, parent_remote_item_id.as_ref());
@@ -633,6 +635,19 @@ impl CloudProvider for OneDriveProvider {
             content_length,
             remote_content_version: None,
         })
+    }
+
+    async fn fetch_thumbnail(&self, request: ThumbnailRequest) -> ProviderResult<Option<Vec<u8>>> {
+        let target = ItemRef::parse(&request.namespace_remote_id, request.remote_item_id.as_ref()).target;
+        // `cLxA` é uma caixa limite: o Graph mantém a proporção da imagem.
+        let side = request.max_side;
+        let url = format!("{GRAPH_BASE}/drives/{}/items/{}/thumbnails/0/c{side}x{side}/content", target.drive, target.item);
+        let response = self.http.get(&url).bearer_auth(request.account.access_token.expose()).send().await.map_err(map_transport_error)?;
+        match ensure_success(response).await {
+            Ok(response) => Ok(Some(response.bytes().await.map_err(map_transport_error)?.to_vec())),
+            Err(err) if err.kind == ProviderErrorKind::NotFound => Ok(None),
+            Err(err) => Err(err),
+        }
     }
 
     async fn upload(&self, mut request: UploadRequest) -> ProviderResult<UploadResult> {

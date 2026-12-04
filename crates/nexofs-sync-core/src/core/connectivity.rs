@@ -24,7 +24,33 @@ impl SyncCore {
     {
         let result = self.governor.execute(scope, priority, call).await;
         self.observe_connectivity(&result).await;
+        self.observe_provider_access(&result);
         result
+    }
+
+    /// Só um provedor que recusa toda chamada da conta vira aviso na conta;
+    /// erro de um arquivo só, não. Limpa apenas com uma chamada bem-sucedida,
+    /// porque um erro recusado pelo próprio Governor não prova nada.
+    fn observe_provider_access<T>(&self, result: &ProviderResult<T>) {
+        let problem = match result {
+            Ok(_) => None,
+            Err(err) if err.kind == ProviderErrorKind::ServiceDisabled => Some(err.message.clone()),
+            Err(_) => return,
+        };
+        {
+            let mut current = self.provider_problem.lock().unwrap();
+            if *current == problem {
+                return;
+            }
+            current.clone_from(&problem);
+        }
+        self.event_bus.publish(crate::events::SyncEvent::ProviderProblemChanged { namespace_id: self.ctx.namespace_id, problem });
+    }
+
+    /// Por que o provedor está recusando todas as chamadas desta conta, na
+    /// mensagem do próprio provedor; `None` quando está funcionando.
+    pub fn provider_problem(&self) -> Option<String> {
+        self.provider_problem.lock().unwrap().clone()
     }
 
     /// Qualquer resultado que não seja `Network`/`Timeout` prova que a

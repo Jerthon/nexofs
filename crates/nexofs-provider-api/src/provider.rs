@@ -89,6 +89,20 @@ pub trait CloudProvider: Send + Sync {
 
     async fn open_download(&self, request: DownloadRequest) -> ProviderResult<DownloadHandle>;
 
+    /// `false` para tipos de arquivo que só existem no editor online do
+    /// provedor e não têm bytes para baixar, para o núcleo recusar a
+    /// abertura sem ir à rede.
+    fn can_download(&self, _mime_type: Option<&str>) -> bool {
+        true
+    }
+
+    /// Miniatura gerada pelo próprio provedor (JPEG ou PNG), para mostrar o
+    /// arquivo no gerenciador de arquivos sem baixar o conteúdo. `None`
+    /// quando o provedor não gera miniatura para o item.
+    async fn fetch_thumbnail(&self, _request: ThumbnailRequest) -> ProviderResult<Option<Vec<u8>>> {
+        Ok(None)
+    }
+
     async fn upload(&self, request: UploadRequest) -> ProviderResult<UploadResult>;
 
     async fn create_directory(

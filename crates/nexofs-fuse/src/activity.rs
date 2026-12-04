@@ -92,33 +92,37 @@ fn is_background_indexer(name: &str) -> bool {
 /// `comm`: o worker de miniaturas do KDE é um `kioworker` genérico com o
 /// plugin `thumbnail.so` no argumento, e o FUSE entrega o id da thread, cujo
 /// `comm` pode ser o nome de qualquer thread.
-pub fn reads_content_in_background(pid: u32) -> bool {
+pub fn background_reader(pid: u32) -> Option<BackgroundReader> {
     let Ok(cmdline) = std::fs::read(format!("/proc/{pid}/cmdline")) else {
-        return false;
+        return None;
     };
     let args: Vec<String> = cmdline
         .split(|byte| *byte == 0)
         .filter(|arg| !arg.is_empty())
         .map(|arg| String::from_utf8_lossy(arg).into_owned())
         .collect();
-    is_background_content_reader(&args)
+    classify_background_reader(&args)
 }
 
-fn is_background_content_reader(args: &[String]) -> bool {
+/// Só o gerador de miniaturas recebe a miniatura do provedor: o indexador
+/// percorre o drive inteiro, e pedir uma por arquivo dele seria baixar
+/// miniaturas que ninguém vai ver.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum BackgroundReader {
+    Thumbnailer,
+    Indexer,
+}
+
+fn classify_background_reader(args: &[String]) -> Option<BackgroundReader> {
     let basename = |arg: &String| arg.rsplit('/').next().unwrap_or_default().to_ascii_lowercase();
-    let Some(program) = args.first().map(basename) else {
-        return false;
-    };
-    if program.contains("thumbnail") {
-        return true;
+    let program = args.first().map(basename)?;
+    let kio_thumbnailer = (program.starts_with("kioworker") || program.starts_with("kioslave"))
+        && args.iter().skip(1).map(basename).any(|arg| arg.starts_with("thumbnail"));
+    if program.contains("thumbnail") || kio_thumbnailer || program == "tumblerd" {
+        return Some(BackgroundReader::Thumbnailer);
     }
-    if program.starts_with("kioworker") || program.starts_with("kioslave") {
-        return args.iter().skip(1).map(basename).any(|arg| arg.starts_with("thumbnail"));
-    }
-    program == "tumblerd"
-        || program == "baloo_file_extractor"
-        || program.starts_with("tracker-extract")
-        || program.starts_with("localsearch-extractor")
+    let indexer = program == "baloo_file_extractor" || program.starts_with("tracker-extract") || program.starts_with("localsearch-extractor");
+    indexer.then_some(BackgroundReader::Indexer)
 }
 
 pub fn cached_policy() -> ActivityPolicy {
@@ -158,12 +162,13 @@ mod tests {
             "/usr/libexec/kf6/kioworker /usr/lib64/qt6/plugins/kf6/kio/thumbnail.so thumbnail local:/run/user/1000/dolphin.socket",
             "/usr/bin/gdk-pixbuf-thumbnailer -s 256 /home/u/a.png /tmp/out.png",
             "/usr/bin/totem-video-thumbnailer -s 256 /home/u/a.mp4 /tmp/out.png",
+            "/usr/bin/gsf-office-thumbnailer -i /home/u/a.docx -o /tmp/out.png -s 256",
             "/usr/lib/tumbler-1/tumblerd",
-            "/usr/libexec/baloo_file_extractor",
-            "/usr/libexec/tracker-extract-3",
-            "/usr/libexec/localsearch-extractor-3",
         ] {
-            assert!(is_background_content_reader(&args(line)), "{line}");
+            assert_eq!(classify_background_reader(&args(line)), Some(BackgroundReader::Thumbnailer), "{line}");
+        }
+        for line in ["/usr/libexec/baloo_file_extractor", "/usr/libexec/tracker-extract-3", "/usr/libexec/localsearch-extractor-3"] {
+            assert_eq!(classify_background_reader(&args(line)), Some(BackgroundReader::Indexer), "{line}");
         }
     }
 
@@ -175,9 +180,9 @@ mod tests {
             "/usr/bin/okular /home/u/Onedrive/thumbnail-guide.pdf",
             "/usr/bin/cp /home/u/Onedrive/a.mp4 /tmp",
         ] {
-            assert!(!is_background_content_reader(&args(line)), "{line}");
+            assert_eq!(classify_background_reader(&args(line)), None, "{line}");
         }
-        assert!(!is_background_content_reader(&[]));
+        assert_eq!(classify_background_reader(&[]), None);
     }
 
     #[test]

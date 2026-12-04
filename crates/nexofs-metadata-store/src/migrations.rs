@@ -25,6 +25,10 @@ const MIGRATIONS: &[Migration] = &[
         version: 3,
         sql: include_str!("../../../migrations/0003_untracked_children.sql"),
     },
+    Migration {
+        version: 4,
+        sql: include_str!("../../../migrations/0004_duplicate_remote_names.sql"),
+    },
 ];
 
 pub fn run(conn: &mut Connection) -> rusqlite::Result<()> {
@@ -60,5 +64,49 @@ mod tests {
             .query_row("SELECT COUNT(*) FROM providers", [], |row| row.get(0))
             .unwrap();
         assert_eq!(count, 1);
+    }
+
+    #[test]
+    fn closes_the_false_duplicate_name_conflicts_and_relists_google_folders_without_pending_work() {
+        let mut conn = Connection::open_in_memory().unwrap();
+        for migration in MIGRATIONS.iter().filter(|m| m.version <= 3) {
+            conn.execute_batch(migration.sql).unwrap();
+        }
+        conn.pragma_update(None, "user_version", 3).unwrap();
+        conn.execute_batch(
+            "INSERT INTO providers VALUES ('googledrive', 'Google', '{}', 0, 0);
+             INSERT INTO providers VALUES ('onedrive', 'OneDrive', '{}', 0, 0);
+             INSERT INTO accounts (account_id, provider_id, provider_account_id, account_type, display_name, auth_state, created_at, updated_at) VALUES ('g', 'googledrive', 'g', 'PERSONAL', 'G', 'VALID', 0, 0);
+             INSERT INTO accounts (account_id, provider_id, provider_account_id, account_type, display_name, auth_state, created_at, updated_at) VALUES ('o', 'onedrive', 'o', 'PERSONAL', 'O', 'VALID', 0, 0);
+             INSERT INTO namespaces (namespace_id, account_id, remote_namespace_id, display_name, namespace_type, mount_path, mount_state, created_at, updated_at) VALUES ('ng', 'g', 'root', 'G', 'PERSONAL', '/g', 'MOUNTED', 0, 0);
+             INSERT INTO namespaces (namespace_id, account_id, remote_namespace_id, display_name, namespace_type, mount_path, mount_state, created_at, updated_at) VALUES ('no', 'o', 'root', 'O', 'PERSONAL', '/o', 'MOUNTED', 0, 0);
+             INSERT INTO items (item_id, namespace_id, remote_item_id, parent_item_id, name, normalized_name, item_type, children_state, created_at, updated_at) VALUES
+                 ('g-root', 'ng', NULL, NULL, '', '', 'DIRECTORY', 'LOADED', 0, 0),
+                 ('g-busy', 'ng', 'rb', 'g-root', 'busy', 'busy', 'DIRECTORY', 'LOADED', 0, 0),
+                 ('g-remote', 'ng', 'r1', 'g-root', 'a.txt', 'a.txt', 'FILE', 'UNKNOWN', 0, 0),
+                 ('g-local', 'ng', NULL, 'g-root', 'b.txt', 'b.txt', 'FILE', 'UNKNOWN', 0, 0),
+                 ('g-renamed', 'ng', 'r2', 'g-busy', 'c.txt', 'c.txt', 'FILE', 'UNKNOWN', 0, 0),
+                 ('o-root', 'no', NULL, NULL, '', '', 'DIRECTORY', 'LOADED', 0, 0);
+             INSERT INTO local_states (item_id, hydration_state, pin_state, sync_state, updated_at) VALUES
+                 ('g-remote', 'HYDRATED', 'ONLINE_ONLY', 'CONFLICT', 0),
+                 ('g-local', 'HYDRATED', 'ONLINE_ONLY', 'CONFLICT', 0);
+             INSERT INTO conflicts (conflict_id, namespace_id, item_id, conflict_type, state, detected_at) VALUES
+                 ('falso', 'ng', 'g-remote', 'LOCAL_ONLY_REMOTE_COLLISION', 'OPEN', 0),
+                 ('real', 'ng', 'g-local', 'LOCAL_ONLY_REMOTE_COLLISION', 'OPEN', 0);
+             INSERT INTO operations (operation_id, namespace_id, item_id, operation_type, state, priority, idempotency_key, payload_json, created_at, updated_at) VALUES
+                 ('op', 'ng', 'g-renamed', 'RENAME_ITEM', 'PENDING', 50, 'k', '{}', 0, 0);",
+        )
+        .unwrap();
+
+        run(&mut conn).unwrap();
+
+        let query = |sql: &str| -> String { conn.query_row(sql, [], |row| row.get(0)).unwrap() };
+        assert_eq!(query("SELECT state FROM conflicts WHERE conflict_id = 'falso'"), "RESOLVED");
+        assert_eq!(query("SELECT sync_state FROM local_states WHERE item_id = 'g-remote'"), "CLEAN");
+        assert_eq!(query("SELECT state FROM conflicts WHERE conflict_id = 'real'"), "OPEN", "um item local de verdade continua em conflito");
+        assert_eq!(query("SELECT sync_state FROM local_states WHERE item_id = 'g-local'"), "CONFLICT");
+        assert_eq!(query("SELECT children_state FROM items WHERE item_id = 'g-root'"), "UNKNOWN");
+        assert_eq!(query("SELECT children_state FROM items WHERE item_id = 'g-busy'"), "LOADED", "relistar desfaria o rename na fila");
+        assert_eq!(query("SELECT children_state FROM items WHERE item_id = 'o-root'"), "LOADED");
     }
 }

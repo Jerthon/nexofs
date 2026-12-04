@@ -101,6 +101,10 @@ impl CloudProvider for FaultInjectingProvider {
         self.inner.list_changes(request).await
     }
 
+    fn can_download(&self, mime_type: Option<&str>) -> bool {
+        self.inner.can_download(mime_type)
+    }
+
     async fn open_download(&self, request: DownloadRequest) -> ProviderResult<DownloadHandle> {
         if let Some(err) = self.maybe_fail() {
             return Err(err);

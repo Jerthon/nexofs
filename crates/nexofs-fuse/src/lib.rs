@@ -5,8 +5,10 @@
 mod activity;
 mod filesystem;
 mod mount;
+mod thumbnails;
 
 pub use activity::ActivityPolicy;
 
 pub use fuser::BackgroundSession;
 pub use mount::mount;
+pub use thumbnails::remove_thumbnails_under;

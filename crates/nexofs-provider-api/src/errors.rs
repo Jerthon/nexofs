@@ -12,6 +12,9 @@ use thiserror::Error;
 pub enum ProviderErrorKind {
     AuthenticationRequired,
     AuthorizationDenied,
+    /// O provedor recusa toda chamada desta conta até alguém corrigir a
+    /// configuração fora do NexoFS (ex.: a API desativada no projeto do app).
+    ServiceDisabled,
     NotFound,
     AlreadyExists,
     VersionConflict,
@@ -58,6 +61,9 @@ impl ProviderError {
                 | ProviderErrorKind::TemporarilyUnavailable { .. }
                 | ProviderErrorKind::Network
                 | ProviderErrorKind::Timeout
+                // Enviar de novo depois que a pessoa corrigir a configuração,
+                // em vez de desistir das alterações na fila.
+                | ProviderErrorKind::ServiceDisabled
         )
     }
 }

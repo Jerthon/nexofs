@@ -103,3 +103,9 @@ pub struct GoogleChangeList {
     #[serde(rename = "newStartPageToken")]
     pub new_start_page_token: Option<String>,
 }
+
+#[derive(Debug, Deserialize)]
+pub struct GoogleThumbnail {
+    #[serde(rename = "thumbnailLink")]
+    pub thumbnail_link: Option<String>,
+}

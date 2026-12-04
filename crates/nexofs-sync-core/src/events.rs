@@ -47,6 +47,9 @@ pub enum SyncEvent {
     /// poder mostrar ao usuário o carregamento lazy acontecendo pasta por
     /// pasta em vez de tudo de uma vez.
     FolderListed { namespace_id: NamespaceId, item_id: ItemId, name: String },
+    /// O provedor passou a recusar todas as chamadas da conta (`problem`, na
+    /// mensagem dele), ou voltou a aceitar (`None`).
+    ProviderProblemChanged { namespace_id: NamespaceId, problem: Option<String> },
 }
 
 pub struct EventBus {

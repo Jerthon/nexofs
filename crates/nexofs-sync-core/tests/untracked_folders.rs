@@ -49,7 +49,7 @@ async fn upload(provider: &dyn CloudProvider, namespace: &str, parent: &RemoteIt
             size_bytes: 2,
             base_remote_version: None,
             content: Box::pin(b"oi".as_slice()),
-            resumable_session_token: None,
+            resumable_session_token: None, remote_item_id: None,
         })
         .await
         .unwrap()

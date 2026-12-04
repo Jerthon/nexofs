@@ -408,7 +408,7 @@ async fn handle_account_control_requests(
                 let _ = respond_to.send(result.map_err(|err| err.to_string()));
             }
             AccountControlRequest::Delete { account_id, respond_to } => {
-                let result = delete_one_account(&store, &mounted, &api_state, account_id).await;
+                let result = delete_one_account(&store, &paths, &mounted, &api_state, account_id).await;
                 let _ = respond_to.send(result.map_err(|err| err.to_string()));
             }
         }
@@ -480,10 +480,12 @@ async fn remount_one_account(
     Ok(namespace_summary)
 }
 
-/// Desmonta (se preciso) e apaga a conta por completo — índice local e
-/// refresh token, nunca os arquivos de verdade em `mount_path`.
+/// Desmonta (se preciso) e apaga a conta por completo — índice local,
+/// refresh token e as miniaturas dos arquivos dela no cache do desktop,
+/// nunca os arquivos de verdade em `mount_path`.
 async fn delete_one_account(
     store: &Arc<MetadataStore>,
+    paths: &NexoFsPaths,
     mounted: &Arc<tokio::sync::Mutex<Vec<MountedAccount>>>,
     api_state: &nexofs_local_api::AppState,
     account_id: AccountId,
@@ -498,9 +500,15 @@ async fn delete_one_account(
         drop(guard);
     }
 
+    let mount_paths = bootstrap::mount_paths_of(store, account_id).await?;
     bootstrap::delete_account_and_data(store, account_id).await?;
     api_state.remove_account(account_id).await;
-    tracing::info!(%account_id, "conta excluída a pedido do usuário");
+    let thumbnail_cache_dir = paths.thumbnail_cache_dir();
+    let removed_thumbnails = tokio::task::spawn_blocking(move || {
+        mount_paths.iter().map(|mount_path| nexofs_fuse::remove_thumbnails_under(&thumbnail_cache_dir, mount_path)).sum::<usize>()
+    })
+    .await?;
+    tracing::info!(%account_id, removed_thumbnails, "conta excluída a pedido do usuário");
     Ok(())
 }
 
@@ -630,7 +638,7 @@ async fn mount_account_with_context(
     }
 
     tracing::info!(conta = display_name, mountpoint = %mount_path.display(), "montando filesystem FUSE");
-    let session = nexofs_fuse::mount(sync_core.clone(), root_item_id, &mount_path, provider_id.clone(), account_id, namespace_id)?;
+    let session = nexofs_fuse::mount(sync_core.clone(), root_item_id, &mount_path, provider_id.clone(), account_id, namespace_id, paths.thumbnail_cache_dir())?;
 
     bootstrap::mark_namespace_mounted(store, namespace_id).await?;
     let maintenance = tokio::spawn(run_background_maintenance(sync_core.clone(), cache_max_bytes));

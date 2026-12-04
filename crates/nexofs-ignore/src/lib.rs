@@ -219,9 +219,26 @@ pub fn parse_nexofsignore(content: &str) -> Vec<String> {
         .collect()
 }
 
+/// O inverso de `parse_nexofsignore`: um padrão por linha, no formato do
+/// `.gitignore`, com um cabeçalho de comentário que a importação descarta.
+pub fn render_nexofsignore<'a>(patterns: impl IntoIterator<Item = &'a str>) -> String {
+    let mut out = String::from("# Exclusões do NexoFS, no formato do .gitignore: um padrão por linha.\n");
+    for pattern in patterns {
+        out.push_str(pattern);
+        out.push('\n');
+    }
+    out
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn rendered_rules_parse_back_to_the_same_patterns() {
+        let patterns = ["node_modules/", "*.log", "!importante.log", "/build"];
+        assert_eq!(parse_nexofsignore(&render_nexofsignore(patterns)), patterns);
+    }
 
     fn decide(rules: &[Rule], path: &str, is_dir: bool) -> Decision {
         IgnoreEngine::build(rules).unwrap().evaluate(Path::new(path), is_dir)

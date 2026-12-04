@@ -7,7 +7,7 @@
 //! adicionar uma conta nova), operações, conflitos, cache, fixação
 //! seletiva, eventos e diagnóstico.
 
-use anyhow::Result;
+use anyhow::{Context, Result};
 use clap::{Parser, Subcommand};
 use nexofs_api_client::ApiClient;
 use nexofs_domain::paths::NexoFsPaths;
@@ -83,6 +83,10 @@ enum Command {
     IgnoreRuleAdd { namespace_id: String, pattern: String },
     /// Remove uma regra de exclusão pelo id.
     IgnoreRuleRemove { namespace_id: String, rule_id: String },
+    /// Imprime as regras no formato do `.gitignore` (redirecione para um arquivo).
+    IgnoreRulesExport { namespace_id: String },
+    /// Importa regras de um arquivo no formato do `.gitignore`.
+    IgnoreRulesImport { namespace_id: String, file: std::path::PathBuf },
     /// Perfis de tecnologia sugeridos a partir de manifestos na raiz.
     IgnoreProfileSuggestions { namespace_id: String },
     /// Aplica um perfil sugerido (confirmação explícita).
@@ -158,6 +162,15 @@ async fn main() -> Result<()> {
         }
         Command::IgnoreRuleRemove { namespace_id, rule_id } => {
             print_json(&client.delete(&format!("/v1/namespaces/{namespace_id}/ignore-rules/{rule_id}")).await?)
+        }
+        Command::IgnoreRulesExport { namespace_id } => {
+            let response = client.get(&format!("/v1/namespaces/{namespace_id}/ignore-rules/export")).await?;
+            print!("{}", response.get("content").and_then(|v| v.as_str()).unwrap_or_default());
+        }
+        Command::IgnoreRulesImport { namespace_id, file } => {
+            let content = std::fs::read_to_string(&file).with_context(|| format!("não foi possível ler {}", file.display()))?;
+            let body = serde_json::json!({ "content": content });
+            print_json(&client.post(&format!("/v1/namespaces/{namespace_id}/ignore-rules/import"), Some(body)).await?)
         }
         Command::IgnoreProfileSuggestions { namespace_id } => {
             print_json(&client.get(&format!("/v1/namespaces/{namespace_id}/ignore-profiles/suggestions")).await?)

@@ -15,6 +15,8 @@ pub enum SyncError {
     NotFound,
     #[error("operação inválida: {0}")]
     InvalidOperation(&'static str),
+    #[error(transparent)]
+    InvalidIgnorePattern(#[from] nexofs_ignore::RuleError),
     #[error("já existe um item com esse nome neste diretório")]
     AlreadyExists,
     #[error("diretório não está vazio")]
@@ -25,6 +27,8 @@ pub enum SyncError {
     IsADirectory,
     #[error("o provedor não move itens entre estas pastas (é preciso copiar e apagar)")]
     CrossDevice,
+    #[error("este arquivo só abre no editor online do provedor")]
+    NotDownloadable,
     #[error("erro de I/O: {0}")]
     Io(#[from] std::io::Error),
 }

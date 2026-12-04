@@ -74,7 +74,7 @@ async fn set_pin_state_persists_and_reports_back_correctly() {
             size_bytes: 1,
             base_remote_version: None,
             content: Box::pin(b"x".as_slice()),
-            resumable_session_token: None,
+            resumable_session_token: None, remote_item_id: None,
         })
         .await
         .unwrap();
@@ -102,7 +102,7 @@ async fn a_pinned_item_is_never_evicted_under_quota_pressure() {
                 size_bytes: content.len() as u64,
                 base_remote_version: None,
                 content: Box::pin(std::io::Cursor::new(content)),
-                resumable_session_token: None,
+                resumable_session_token: None, remote_item_id: None,
             })
             .await
             .unwrap();
@@ -148,7 +148,7 @@ async fn pin_recursive_marks_the_whole_subtree_and_hydrates_files_in_the_backgro
             size_bytes: 3,
             base_remote_version: None,
             content: Box::pin(b"abc".as_slice()),
-            resumable_session_token: None,
+            resumable_session_token: None, remote_item_id: None,
         })
         .await
         .unwrap();

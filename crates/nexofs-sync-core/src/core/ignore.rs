@@ -26,6 +26,14 @@ pub struct MigrationEstimate {
     pub total_bytes: u64,
 }
 
+/// Resultado de `import_ignore_rules`: `skipped` conta os padrões que já
+/// existiam aqui ou se repetiam no próprio arquivo.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct IgnoreImport {
+    pub added: usize,
+    pub skipped: usize,
+}
+
 fn rule_tier_to_sql(tier: RuleTier) -> &'static str {
     match tier {
         RuleTier::Defaults => "DEFAULT",
@@ -119,7 +127,7 @@ impl SyncCore {
                 let mut stmt = conn.prepare(
                     "SELECT source_type, pattern FROM ignore_rules \
                      WHERE (namespace_id = ?1 OR namespace_id IS NULL) AND root_item_id IS NULL AND enabled = 1 \
-                     ORDER BY precedence ASC",
+                     ORDER BY precedence ASC, rowid ASC",
                 )?;
                 let rows = stmt.query_map([namespace_id_s], |row| Ok((row.get(0)?, row.get(1)?)))?;
                 rows.collect::<rusqlite::Result<Vec<_>>>()
@@ -168,22 +176,59 @@ impl SyncCore {
     /// depois dessa confirmação explícita, reaproveitável por qualquer
     /// camada (perfil, conta, exceção do usuário).
     pub async fn add_ignore_rule(&self, tier: RuleTier, pattern: &str) -> Result<(), SyncError> {
-        let rule_id = uuid::Uuid::new_v4().to_string();
+        self.insert_ignore_rules(tier, vec![pattern.to_string()]).await
+    }
+
+    /// Numa transação só, cada padrão com `precedence` maior que o anterior:
+    /// no `.gitignore` a ordem decide (`!importante.log` só vale depois de
+    /// `*.log`), e a lista volta do banco nessa mesma ordem.
+    async fn insert_ignore_rules(&self, tier: RuleTier, patterns: Vec<String>) -> Result<(), SyncError> {
         let namespace_id_s = self.ctx.namespace_id.to_string();
         let source_type = rule_tier_to_sql(tier);
-        let pattern_owned = pattern.to_string();
         let now = now_unix();
         self.store
             .write(move |tx| {
-                tx.execute(
-                    "INSERT INTO ignore_rules (rule_id, namespace_id, root_item_id, source_type, pattern, negated, directory_only, enabled, precedence, created_at, updated_at) \
-                     VALUES (?1, ?2, NULL, ?3, ?4, 0, 0, 1, 0, ?5, ?5)",
-                    rusqlite::params![rule_id, namespace_id_s, source_type, pattern_owned, now],
-                )
+                let last: i64 = tx.query_row(
+                    "SELECT COALESCE(MAX(precedence), 0) FROM ignore_rules WHERE namespace_id = ?1",
+                    [&namespace_id_s],
+                    |row| row.get(0),
+                )?;
+                for (position, pattern) in patterns.iter().enumerate() {
+                    tx.execute(
+                        "INSERT INTO ignore_rules (rule_id, namespace_id, root_item_id, source_type, pattern, negated, directory_only, enabled, precedence, created_at, updated_at) \
+                         VALUES (?1, ?2, NULL, ?3, ?4, 0, 0, 1, ?5, ?6, ?6)",
+                        rusqlite::params![uuid::Uuid::new_v4().to_string(), namespace_id_s, source_type, pattern, last + 1 + position as i64, now],
+                    )?;
+                }
+                Ok(())
             })
             .await?;
         self.invalidate_ignore_engine().await;
         Ok(())
+    }
+
+    /// As regras deste namespace no formato do `.gitignore`, para levar a
+    /// outra conta ou outra máquina. Só os padrões: nem ids, nem a conta.
+    pub async fn export_ignore_rules(&self) -> Result<String, SyncError> {
+        let rules = self.load_ignore_rules().await?;
+        Ok(nexofs_ignore::render_nexofsignore(rules.iter().map(|rule| rule.pattern.as_str())))
+    }
+
+    /// Importa um arquivo no formato do `.gitignore`, inclusive um
+    /// `.gitignore` de projeto, como regras da conta. Tudo ou nada: um
+    /// padrão inválido recusa o arquivo inteiro antes de gravar qualquer um.
+    pub async fn import_ignore_rules(&self, content: &str) -> Result<IgnoreImport, SyncError> {
+        let parsed = nexofs_ignore::parse_nexofsignore(content);
+        let candidates: Vec<Rule> = parsed.iter().map(|pattern| Rule::new(RuleTier::Account, pattern.as_str())).collect();
+        IgnoreEngine::build(&candidates)?;
+
+        let mut seen: std::collections::HashSet<String> = self.load_ignore_rules().await?.into_iter().map(|rule| rule.pattern).collect();
+        let new_patterns: Vec<String> = parsed.into_iter().filter(|pattern| seen.insert(pattern.clone())).collect();
+        let summary = IgnoreImport { added: new_patterns.len(), skipped: candidates.len() - new_patterns.len() };
+        if !new_patterns.is_empty() {
+            self.insert_ignore_rules(RuleTier::Account, new_patterns).await?;
+        }
+        Ok(summary)
     }
 
     /// Lista as regras hoje ativas neste namespace (T4-03: diagnóstico/API
@@ -204,7 +249,7 @@ impl SyncCore {
                 let mut stmt = conn.prepare(
                     "SELECT rule_id, source_type, pattern FROM ignore_rules \
                      WHERE (namespace_id = ?1 OR namespace_id IS NULL) AND root_item_id IS NULL AND enabled = 1 \
-                     ORDER BY precedence ASC",
+                     ORDER BY precedence ASC, rowid ASC",
                 )?;
                 let rows = stmt.query_map([namespace_id_s], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)))?;
                 rows.collect::<rusqlite::Result<Vec<_>>>()

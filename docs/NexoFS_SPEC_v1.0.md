@@ -345,6 +345,10 @@ pub trait CloudProvider: Send + Sync {
         request: DownloadRequest,
     ) -> ProviderResult<DownloadHandle>;
 
+    /// `false` para tipos que só existem no editor online do provedor
+    /// (ex.: Google Docs); o núcleo recusa abri-los sem ir à rede.
+    fn can_download(&self, mime_type: Option<&str>) -> bool { true }
+
     async fn upload(
         &self,
         request: UploadRequest,
@@ -402,6 +406,7 @@ pub struct ProviderCapabilities {
 pub enum ProviderErrorKind {
     AuthenticationRequired,
     AuthorizationDenied,
+    ServiceDisabled,
     NotFound,
     AlreadyExists,
     VersionConflict,
@@ -418,6 +423,8 @@ pub enum ProviderErrorKind {
 ```
 
 O adaptador DEVE converter respostas específicas para essa taxonomia.
+
+`ServiceDisabled` é a recusa de toda chamada da conta até alguém corrigir algo fora do NexoFS (ex.: a Drive API desativada no projeto do Google Cloud). Operações na fila esperam e tentam de novo em vez de falhar; `GET /v1/namespaces` traz a mensagem do provedor em `provider_problem` até uma chamada voltar a funcionar.
 
 ---
 
@@ -598,7 +605,7 @@ O usuário PODE configurar outro diretório que:
 | `getattr` | Sim | Índice local |
 | `opendir` | Sim | Marca diretório ativo |
 | `readdir` | Sim | Índice local; carrega filhos se desconhecidos |
-| `open` | Sim | Hidrata se necessário |
+| `open` | Sim | Hidrata se necessário; gerador de miniaturas e indexador só abrem o que já está baixado (`EACCES` no resto), e o gerador recebe a miniatura do provedor no cache do desktop |
 | `read` | Sim | Cache local |
 | `create` | Sim | Cria item local dirty |
 | `write` | Sim | Copy-on-write local |
@@ -1327,6 +1334,15 @@ pub enum SyncDisposition {
 
 Perfis sugeridos NÃO DEVEM ser ativados silenciosamente sem política pré-configurada.
 
+### Exportar e importar
+
+As regras de um namespace PODEM ser exportadas e importadas num arquivo no formato do `.gitignore` (um padrão por linha; `#` e linhas em branco são ignorados na importação):
+
+- a exportação traz só os padrões, na ordem de avaliação, sem ids, conta ou datas;
+- a importação grava os padrões como regras da conta (`ACCOUNT`), na ordem do arquivo, depois das existentes;
+- é tudo ou nada: um padrão inválido recusa o arquivo inteiro antes de gravar qualquer regra;
+- padrões que já existem no namespace, ou que se repetem no arquivo, são pulados e contados.
+
 ## 17.5 Mudança de regra
 
 ### Sincronizado → LocalOnly
@@ -1377,6 +1393,8 @@ AND current_remote_version != base_remote_version
 ```
 
 ou quando uma operação não pode ser mapeada sem descartar dados.
+
+Dois itens remotos com o mesmo nome na mesma pasta (o Google Drive permite) NÃO são conflito: nada local está em jogo. O primeiro listado fica com o nome da nuvem e os outros aparecem como `Nome (2).ext`, `Nome (3).ext`, só no índice local. Só um item local ainda não enviado que disputa o nome com um item remoto vira `LOCAL_ONLY_REMOTE_COLLISION`.
 
 ## 18.3 Preservação
 
@@ -1493,9 +1511,11 @@ GET    /v1/conflicts
 POST   /v1/conflicts/{id}/resolve
 GET    /v1/cache
 POST   /v1/cache/cleanup
-GET    /v1/ignore-rules
-POST   /v1/ignore-rules
-DELETE /v1/ignore-rules/{id}
+GET    /v1/namespaces/{id}/ignore-rules
+POST   /v1/namespaces/{id}/ignore-rules
+DELETE /v1/namespaces/{id}/ignore-rules/{rule_id}
+GET    /v1/namespaces/{id}/ignore-rules/export      # {"content": "..."}
+POST   /v1/namespaces/{id}/ignore-rules/import      # {"content": "..."} → {"added", "skipped"}
 GET    /v1/events
 POST   /v1/diagnostics/package
 ```
@@ -1512,7 +1532,8 @@ A API DEVE oferecer stream local de eventos por SSE ou WebSocket:
 - throttling state;
 - cache pressure;
 - authentication required;
-- refresh completed.
+- refresh completed;
+- provider problem changed (`PROVIDER_PROBLEM_CHANGED`, com a mensagem do provedor ou `null` quando o acesso volta).
 
 ## 20.5 Modelo de erro
 

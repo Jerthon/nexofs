@@ -17,6 +17,13 @@ libc = "0.2"
 # montagem — evita depender de libfuse3-devel/pkg-config no sistema de build
 # (ADR-002).
 fuser = { version = "0.14", default-features = false }
+anyhow.workspace = true
+# Só os decodificadores das miniaturas que OneDrive e Google Drive entregam.
+image = { version = "0.25", default-features = false, features = ["jpeg", "png"] }
+png = "0.18"
+md-5 = "0.10"
+percent-encoding = "2"
+tempfile = "3"
 
 [dev-dependencies]
 nexofs-provider-fake.workspace = true
@@ -26,4 +33,3 @@ nexofs-overlay.workspace = true
 nexofs-api-governor.workspace = true
 rusqlite.workspace = true
 tokio = { workspace = true, features = ["macros", "rt-multi-thread", "time"] }
-tempfile = "3"

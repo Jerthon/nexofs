@@ -49,7 +49,7 @@ async fn lists_lazily_and_hydrates_on_open() {
             size_bytes: 5,
             base_remote_version: None,
             content: Box::pin(b"hello".as_slice()),
-            resumable_session_token: None,
+            resumable_session_token: None, remote_item_id: None,
         })
         .await
         .unwrap();

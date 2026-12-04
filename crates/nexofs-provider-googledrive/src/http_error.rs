@@ -28,6 +28,10 @@ fn classify_error(status: StatusCode, retry_after: Option<Duration>, reason: &st
         StatusCode::UNAUTHORIZED => ProviderErrorKind::AuthenticationRequired,
         StatusCode::FORBIDDEN if reason == "storageQuotaExceeded" => ProviderErrorKind::QuotaExceeded,
         StatusCode::FORBIDDEN if RATE_LIMIT_REASONS.contains(&reason) => ProviderErrorKind::RateLimited { retry_after },
+        // A Drive API desativada no projeto do Google Cloud dono do client_id.
+        StatusCode::FORBIDDEN if reason == "accessNotConfigured" => ProviderErrorKind::ServiceDisabled,
+        // Docs, Planilhas e Apresentações: só exportando para outro formato.
+        StatusCode::FORBIDDEN if reason == "fileNotDownloadable" => ProviderErrorKind::UnsupportedOperation,
         StatusCode::FORBIDDEN => ProviderErrorKind::AuthorizationDenied,
         StatusCode::NOT_FOUND => ProviderErrorKind::NotFound,
         StatusCode::CONFLICT => ProviderErrorKind::AlreadyExists,
@@ -83,6 +87,12 @@ mod tests {
         );
         assert_eq!(classify_error(StatusCode::FORBIDDEN, None, "dailyLimitExceeded"), ProviderErrorKind::RateLimited { retry_after: None });
         assert_eq!(classify_error(StatusCode::FORBIDDEN, None, "insufficientPermissions"), ProviderErrorKind::AuthorizationDenied);
+    }
+
+    #[test]
+    fn a_disabled_drive_api_and_a_native_document_are_not_permission_problems() {
+        assert_eq!(classify_error(StatusCode::FORBIDDEN, None, "accessNotConfigured"), ProviderErrorKind::ServiceDisabled);
+        assert_eq!(classify_error(StatusCode::FORBIDDEN, None, "fileNotDownloadable"), ProviderErrorKind::UnsupportedOperation);
     }
 
     #[test]

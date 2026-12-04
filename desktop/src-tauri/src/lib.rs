@@ -11,6 +11,7 @@ use serde_json::Value;
 use tauri::menu::{Menu, MenuItem};
 use tauri::tray::{TrayIconBuilder, TrayIconEvent};
 use tauri::{Emitter, Manager};
+use tauri_plugin_dialog::{DialogExt, FilePath};
 
 struct AppState {
     client: ApiClient,
@@ -173,6 +174,53 @@ async fn add_ignore_rule(state: tauri::State<'_, AppState>, namespace_id: String
 #[tauri::command]
 async fn remove_ignore_rule(state: tauri::State<'_, AppState>, namespace_id: String, rule_id: String) -> Result<Value, String> {
     state.client.delete(&format!("/v1/namespaces/{namespace_id}/ignore-rules/{rule_id}")).await.map_err(to_command_error)
+}
+
+/// Uma lista de exclusões tem dezenas de linhas; isto só barra um arquivo
+/// escolhido por engano (um vídeo, um backup) antes de lê-lo inteiro.
+const MAX_IGNORE_FILE_BYTES: u64 = 1024 * 1024;
+
+/// Os diálogos de arquivo abrem aqui, e não na página: o caminho nunca vem
+/// do frontend, então estes comandos só leem e gravam o que a pessoa
+/// escolheu no diálogo. `None` quando ela cancela.
+async fn choose_file(app: tauri::AppHandle, title: &'static str, save_as: Option<&'static str>) -> Result<Option<std::path::PathBuf>, String> {
+    let chosen = tauri::async_runtime::spawn_blocking(move || {
+        let dialog = app.dialog().file().set_title(title);
+        match save_as {
+            Some(file_name) => dialog.set_file_name(file_name).blocking_save_file(),
+            None => dialog.blocking_pick_file(),
+        }
+    })
+    .await
+    .map_err(|err| err.to_string())?;
+    chosen.map(FilePath::into_path).transpose().map_err(|err| err.to_string())
+}
+
+/// Devolve onde o arquivo foi salvo.
+#[tauri::command]
+async fn export_ignore_rules(app: tauri::AppHandle, state: tauri::State<'_, AppState>, namespace_id: String) -> Result<Option<String>, String> {
+    let response = state.client.get(&format!("/v1/namespaces/{namespace_id}/ignore-rules/export")).await.map_err(to_command_error)?;
+    let content = response.get("content").and_then(Value::as_str).unwrap_or_default().to_string();
+    let Some(path) = choose_file(app, "Exportar exclusões", Some("exclusoes-nexofs.txt")).await? else {
+        return Ok(None);
+    };
+    tokio::fs::write(&path, content).await.map_err(|err| format!("não foi possível salvar em {}: {err}", path.display()))?;
+    Ok(Some(path.display().to_string()))
+}
+
+/// Devolve `{added, skipped}` da API.
+#[tauri::command]
+async fn import_ignore_rules(app: tauri::AppHandle, state: tauri::State<'_, AppState>, namespace_id: String) -> Result<Option<Value>, String> {
+    let Some(path) = choose_file(app, "Importar exclusões", None).await? else {
+        return Ok(None);
+    };
+    let size = tokio::fs::metadata(&path).await.map_err(|err| format!("não foi possível ler {}: {err}", path.display()))?.len();
+    if size > MAX_IGNORE_FILE_BYTES {
+        return Err(format!("{} é grande demais para uma lista de exclusões", path.display()));
+    }
+    let content = tokio::fs::read_to_string(&path).await.map_err(|_| format!("{} não é um arquivo de texto", path.display()))?;
+    let body = serde_json::json!({ "content": content });
+    state.client.post(&format!("/v1/namespaces/{namespace_id}/ignore-rules/import"), Some(body)).await.map(Some).map_err(to_command_error)
 }
 
 #[tauri::command]
@@ -415,6 +463,8 @@ pub fn run() {
             get_ignore_rules,
             add_ignore_rule,
             remove_ignore_rule,
+            export_ignore_rules,
+            import_ignore_rules,
             ignore_profile_suggestions,
             apply_ignore_profile,
             generate_diagnostics_package,

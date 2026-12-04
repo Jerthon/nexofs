@@ -94,7 +94,7 @@ async fn build_core_with_remote_file(file_name: &str) -> (Arc<SyncCore>, nexofs_
             size_bytes: 5,
             base_remote_version: None,
             content: Box::pin(b"hello".as_slice()),
-            resumable_session_token: None,
+            resumable_session_token: None, remote_item_id: None,
         })
         .await
         .unwrap();

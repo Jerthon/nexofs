@@ -168,7 +168,7 @@ async fn a_never_uploaded_local_file_colliding_with_a_new_remote_item_does_not_w
             size_bytes: 5,
             base_remote_version: None,
             content: Box::pin(b"outro".as_slice()),
-            resumable_session_token: None,
+            resumable_session_token: None, remote_item_id: None,
         })
         .await
         .unwrap();

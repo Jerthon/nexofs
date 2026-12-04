@@ -14,6 +14,10 @@ pub enum OperationClass {
     Upload,
     RemoteMutation,
     BackgroundIndex,
+    /// Miniaturas geradas pelo provedor para o gerenciador de arquivos.
+    /// Escopo próprio para nunca disputar vaga com a navegação nem com o
+    /// download de um arquivo aberto.
+    Thumbnail,
     Maintenance,
 }
 
@@ -27,6 +31,7 @@ impl OperationClass {
             OperationClass::Upload => 2,
             OperationClass::RemoteMutation => 2,
             OperationClass::BackgroundIndex => 1,
+            OperationClass::Thumbnail => 4,
             OperationClass::Maintenance => 1,
         }
     }
@@ -43,6 +48,7 @@ impl OperationClass {
             OperationClass::ChangeTracking => 40,
             OperationClass::RemoteMutation => 50,
             OperationClass::BackgroundIndex => 80,
+            OperationClass::Thumbnail => 70,
             OperationClass::Maintenance => 90,
         })
     }
@@ -68,6 +74,7 @@ impl OperationClass {
             OperationClass::Upload => Duration::from_secs(600),
             OperationClass::RemoteMutation => Duration::from_secs(30),
             OperationClass::BackgroundIndex => Duration::from_secs(60),
+            OperationClass::Thumbnail => Duration::from_secs(30),
             OperationClass::Maintenance => Duration::from_secs(30),
         }
     }

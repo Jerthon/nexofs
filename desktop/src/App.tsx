@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useId, useRef, useState } from "react";
+import { Fragment, useCallback, useEffect, useId, useRef, useState } from "react";
 import { listen } from "@tauri-apps/api/event";
 import { open as openFolderDialog, confirm as confirmDialog } from "@tauri-apps/plugin-dialog";
 import {
@@ -13,12 +13,13 @@ import {
   ConflictResolutions,
   ConflictResolution,
   IgnoreRule,
+  IgnoreImport,
   IgnoreProfileSuggestion,
   CloudProviders,
   ServiceStatus,
   ServiceAction,
 } from "./api";
-import { ToastProvider, useAction } from "./toast";
+import { ToastProvider, useAction, useToast } from "./toast";
 import logoLight from "./assets/logo.png";
 import logoDark from "./assets/logo-dark.png";
 
@@ -268,8 +269,9 @@ function HelpModal({ onClose }: { onClose: () => void }) {
       <div className="help-content">
         <h3>Contas</h3>
         <p>
-          Cada conta OneDrive vira uma pasta no seu computador. "Desmontar" tira a pasta do ar sem esquecer a conta (dá para remontar depois); "Excluir"
-          apaga a conta do NexoFS por completo — os arquivos já sincronizados continuam no disco, só param de ser gerenciados.
+          Cada conta OneDrive ou Google Drive vira uma pasta no seu computador. "Desmontar" tira a pasta do ar sem esquecer a conta (dá para remontar
+          depois); "Excluir" apaga a conta do NexoFS por completo — os arquivos já sincronizados continuam no disco, só param de ser gerenciados. "Sem
+          acesso" quer dizer que o provedor está recusando todas as chamadas da conta; a mensagem dele aparece logo abaixo, com o que corrigir.
         </p>
         <h3>Arquivos</h3>
         <p>
@@ -279,12 +281,17 @@ function HelpModal({ onClose }: { onClose: () => void }) {
         <h3>Exclusões</h3>
         <p>
           Pastas/arquivos que nunca sincronizam (ex.: <code>node_modules/</code>). Aceite um perfil sugerido quando detectarmos um projeto conhecido, ou
-          adicione seu próprio padrão. Cada regra mostra de onde veio.
+          adicione seu próprio padrão. Cada regra mostra de onde veio. "Exportar" salva as regras num arquivo no formato do <code>.gitignore</code>, e
+          "Importar" traz as de um arquivo assim (inclusive o <code>.gitignore</code> de um projeto) para outra conta ou outro computador.
         </p>
         <h3>Operações</h3>
         <p>Fila de uploads/downloads pendentes. Itens travados por erro podem ser repetidos ou cancelados manualmente.</p>
         <h3>Conflitos</h3>
-        <p>Aparecem quando o mesmo arquivo mudou nos dois lados. Escolha qual versão vale, ou mantenha as duas.</p>
+        <p>
+          Aparecem quando o mesmo arquivo mudou nos dois lados. Escolha na lista o que fazer e clique em "Resolver": "Manter versão local" envia a sua
+          por cima da nuvem, "Manter versão da nuvem" descarta a sua, "Manter as duas" guarda a sua como uma cópia ao lado, e "Ignorar por enquanto"
+          deixa o conflito para depois.
+        </p>
         <h3>Cache</h3>
         <p>Quanto espaço em disco cada conta está usando com arquivos baixados. "Aplicar quota agora" libera espaço de itens não fixados.</p>
         <h3>Log</h3>
@@ -384,7 +391,7 @@ function AccountsAndNamespaces({ onAccountAdded }: { onAccountAdded: () => void 
   const [showAddDialog, setShowAddDialog] = useState(false);
   const [reloginTarget, setReloginTarget] = useState<{ providerId: string; displayName: string } | null>(null);
   const accounts = useApiList<{ accounts: AccountSummary[] }>(api.accounts, []);
-  const namespaces = useApiList<{ namespaces: NamespaceSummary[] }>(api.namespaces, ["NAMESPACE_MOUNTED", "NAMESPACE_UNMOUNTED"]);
+  const namespaces = useApiList<{ namespaces: NamespaceSummary[] }>(api.namespaces, ["NAMESPACE_MOUNTED", "NAMESPACE_UNMOUNTED", "PROVIDER_PROBLEM_CHANGED"]);
 
   const reloadBoth = () => {
     accounts.reload();
@@ -454,40 +461,52 @@ function AccountsAndNamespaces({ onAccountAdded }: { onAccountAdded: () => void 
               const account = accounts.data?.accounts.find((a) => a.account_id === ns.account_id);
               const isMounted = ns.mount_state === "MOUNTED";
               const needsLogin = ns.mount_state === "AUTH_REQUIRED";
-              const badge = isMounted ? "badge-mounted" : needsLogin ? "badge-op-failedpermanent" : "badge-pin-online-only";
+              const refused = isMounted && ns.provider_problem !== null;
+              const badge = refused || needsLogin ? "badge-op-failedpermanent" : isMounted ? "badge-mounted" : "badge-pin-online-only";
               return (
-                <tr key={ns.namespace_id}>
-                  <td>{ns.display_name}</td>
-                  <td>{CloudProviders.find((p) => p.id === account?.provider_id)?.label ?? account?.provider_id ?? "—"}</td>
-                  <td>
-                    <code>{ns.mount_path}</code>
-                  </td>
-                  <td>
-                    <span className={`badge ${badge}`}>{MOUNT_STATE_LABELS[ns.mount_state] ?? ns.mount_state}</span>
-                  </td>
-                  <td className="actions">
-                    <KebabMenu
-                      items={
-                        isMounted
-                          ? [
-                              { label: "Atualizar", onClick: () => refreshAction.run(ns.namespace_id), disabled: refreshAction.pending },
-                              { label: "Sincronizar agora", onClick: () => syncAction.run(ns.namespace_id), disabled: syncAction.pending },
-                              { label: "Desmontar", onClick: () => unmountAction.run(ns.account_id), disabled: unmountAction.pending },
-                              { label: "Excluir conta…", onClick: () => confirmDelete(ns.display_name, ns.account_id), disabled: deleteAction.pending, danger: true },
-                            ]
-                          : [
-                              needsLogin
-                                ? {
-                                    label: "Entrar novamente",
-                                    onClick: () => setReloginTarget({ providerId: account?.provider_id ?? CloudProviders[0].id, displayName: ns.display_name }),
-                                  }
-                                : { label: "Remontar", onClick: () => remountAction.run(ns.account_id), disabled: remountAction.pending },
-                              { label: "Excluir conta…", onClick: () => confirmDelete(ns.display_name, ns.account_id), disabled: deleteAction.pending, danger: true },
-                            ]
-                      }
-                    />
-                  </td>
-                </tr>
+                <Fragment key={ns.namespace_id}>
+                  <tr>
+                    <td>{ns.display_name}</td>
+                    <td>{CloudProviders.find((p) => p.id === account?.provider_id)?.label ?? account?.provider_id ?? "—"}</td>
+                    <td>
+                      <code>{ns.mount_path}</code>
+                    </td>
+                    <td>
+                      <span className={`badge ${badge}`}>{refused ? "Sem acesso" : (MOUNT_STATE_LABELS[ns.mount_state] ?? ns.mount_state)}</span>
+                    </td>
+                    <td className="actions">
+                      <KebabMenu
+                        items={
+                          isMounted
+                            ? [
+                                { label: "Atualizar", onClick: () => refreshAction.run(ns.namespace_id), disabled: refreshAction.pending },
+                                { label: "Sincronizar agora", onClick: () => syncAction.run(ns.namespace_id), disabled: syncAction.pending },
+                                { label: "Desmontar", onClick: () => unmountAction.run(ns.account_id), disabled: unmountAction.pending },
+                                { label: "Excluir conta…", onClick: () => confirmDelete(ns.display_name, ns.account_id), disabled: deleteAction.pending, danger: true },
+                              ]
+                            : [
+                                needsLogin
+                                  ? {
+                                      label: "Entrar novamente",
+                                      onClick: () => setReloginTarget({ providerId: account?.provider_id ?? CloudProviders[0].id, displayName: ns.display_name }),
+                                    }
+                                  : { label: "Remontar", onClick: () => remountAction.run(ns.account_id), disabled: remountAction.pending },
+                                { label: "Excluir conta…", onClick: () => confirmDelete(ns.display_name, ns.account_id), disabled: deleteAction.pending, danger: true },
+                              ]
+                        }
+                      />
+                    </td>
+                  </tr>
+                  {refused && (
+                    <tr>
+                      <td colSpan={5}>
+                        <p className="error">
+                          O provedor está recusando o acesso a esta conta, então a pasta montada aparece vazia. Mensagem do provedor: {ns.provider_problem}
+                        </p>
+                      </td>
+                    </tr>
+                  )}
+                </Fragment>
               );
             })}
             {!namespaces.loading && namespaces.data?.namespaces.length === 0 && (
@@ -714,19 +733,24 @@ const CONFLICT_RESOLUTION_LABELS: Record<ConflictResolution, string> = {
   DISMISS_TEMPORARILY: "Ignorar por enquanto",
 };
 
+/** Sem opção marcada de início: "Resolver" com "Manter versão local" já
+ * escolhido fazia parecer que o botão tinha um efeito fixo. */
 function ConflictResolutionPicker({ conflict, onResolved }: { conflict: ConflictSummary; onResolved: () => void }) {
-  const [resolution, setResolution] = useState<ConflictResolution>("KEEP_LOCAL");
+  const [resolution, setResolution] = useState<ConflictResolution | "">("");
   const resolve = useAction((id: string, r: ConflictResolution) => api.resolveConflict(id, r), { successMessage: "Conflito resolvido.", onSuccess: onResolved });
   return (
     <div className="actions">
-      <select value={resolution} onChange={(e) => setResolution(e.target.value as ConflictResolution)}>
+      <select value={resolution} onChange={(e) => setResolution(e.target.value as ConflictResolution | "")}>
+        <option value="" disabled>
+          Escolha o que fazer…
+        </option>
         {ConflictResolutions.map((r) => (
           <option key={r} value={r}>
             {CONFLICT_RESOLUTION_LABELS[r]}
           </option>
         ))}
       </select>
-      <button onClick={() => resolve.run(conflict.conflict_id, resolution)} disabled={resolve.pending}>
+      <button onClick={() => resolution && resolve.run(conflict.conflict_id, resolution)} disabled={resolve.pending || resolution === ""}>
         {resolve.pending ? "Resolvendo…" : "Resolver"}
       </button>
     </div>
@@ -735,6 +759,18 @@ function ConflictResolutionPicker({ conflict, onResolved }: { conflict: Conflict
 
 function Conflicts({ active }: { active: boolean }) {
   const conflicts = useApiList<{ conflicts: ConflictSummary[] }>(api.conflicts, ["CONFLICT_CREATED", "CONFLICT_RESOLVED"], active);
+  const namespaces = useApiList<{ namespaces: NamespaceSummary[] }>(api.namespaces, ["NAMESPACE_MOUNTED", "NAMESPACE_UNMOUNTED"], active);
+  const accounts = useApiList<{ accounts: AccountSummary[] }>(api.accounts, ["NAMESPACE_MOUNTED", "NAMESPACE_UNMOUNTED"], active);
+
+  /** O mesmo nome de pessoa costuma aparecer em mais de uma conta (Google e
+   * OneDrive), então o provedor vai junto. */
+  function accountOf(namespaceId: string): string {
+    const ns = namespaces.data?.namespaces.find((n) => n.namespace_id === namespaceId);
+    if (!ns) return "—";
+    const providerId = accounts.data?.accounts.find((a) => a.account_id === ns.account_id)?.provider_id;
+    const provider = CloudProviders.find((p) => p.id === providerId)?.label;
+    return provider ? `${ns.display_name} (${provider})` : ns.display_name;
+  }
 
   return (
     <Card title="Conflitos abertos">
@@ -743,6 +779,7 @@ function Conflicts({ active }: { active: boolean }) {
         <table>
           <thead>
             <tr>
+              <th>Conta</th>
               <th>Arquivo</th>
               <th>O que aconteceu</th>
               <th>Detectado em</th>
@@ -752,6 +789,7 @@ function Conflicts({ active }: { active: boolean }) {
           <tbody>
             {conflicts.data?.conflicts.map((c) => (
               <tr key={c.conflict_id}>
+                <td>{accountOf(c.namespace_id)}</td>
                 <td>
                   {c.item_path || c.item_name ? (
                     <code className="col-file">/{c.item_path ?? c.item_name}</code>
@@ -766,7 +804,7 @@ function Conflicts({ active }: { active: boolean }) {
                 </td>
               </tr>
             ))}
-            {!conflicts.loading && conflicts.data?.conflicts.length === 0 && <EmptyRow colSpan={4}>Nenhum conflito aberto.</EmptyRow>}
+            {!conflicts.loading && conflicts.data?.conflicts.length === 0 && <EmptyRow colSpan={5}>Nenhum conflito aberto.</EmptyRow>}
           </tbody>
         </table>
       </div>
@@ -962,6 +1000,13 @@ const IGNORE_TIER_LABELS: Record<string, string> = {
   UserException: "Exceção do usuário",
 };
 
+function describeImport({ added, skipped }: IgnoreImport): string {
+  if (added === 0 && skipped === 0) return "O arquivo não tem nenhuma regra.";
+  const parts = [added === 1 ? "1 regra importada" : `${added} regras importadas`];
+  if (skipped > 0) parts.push(skipped === 1 ? "1 já existia" : `${skipped} já existiam`);
+  return `${parts.join(", ")}.`;
+}
+
 /** T5-06: visualizar/criar/remover regras de exclusão e aplicar perfis de
  * tecnologia sugeridos — o núcleo (`nexofs-ignore`/`SyncCore`) já existe
  * desde a Fase 4, esta tela só dá acesso a ele. */
@@ -1006,6 +1051,23 @@ function IgnoreRulesTab() {
       suggestions.reload();
     },
   });
+  const { push } = useToast();
+  const exportRules = useAction(async () => {
+    const savedTo = await api.exportIgnoreRules(namespaceId);
+    if (savedTo) push("success", `Exclusões exportadas para ${savedTo}.`);
+  });
+  const importRules = useAction(
+    async () => {
+      const imported = await api.importIgnoreRules(namespaceId);
+      if (imported) push("success", describeImport(imported));
+    },
+    {
+      onSuccess: () => {
+        rules.reload();
+        suggestions.reload();
+      },
+    },
+  );
 
   return (
     <Card
@@ -1046,6 +1108,12 @@ function IgnoreRulesTab() {
         <input value={pattern} style={{ maxWidth: "300px", width: "calc(100% - 100px)" }} onChange={(e) => setPattern(e.target.value)} placeholder="Ex.: node_modules/ ou *.log" disabled={addRule.pending} />
         <button className="btn-primary" onClick={() => addRule.run(pattern)} disabled={addRule.pending || !pattern.trim()}>
           {addRule.pending ? "Adicionando…" : "Adicionar"}
+        </button>
+        <button onClick={() => importRules.run()} disabled={importRules.pending || !namespaceId} title="Um arquivo no formato do .gitignore, inclusive o .gitignore de um projeto">
+          {importRules.pending ? "Importando…" : "Importar…"}
+        </button>
+        <button onClick={() => exportRules.run()} disabled={exportRules.pending || !namespaceId || !rules.data?.rules.length}>
+          {exportRules.pending ? "Exportando…" : "Exportar…"}
         </button>
       </div>
 
@@ -1104,6 +1172,7 @@ const LOG_LABELS: Record<string, string> = {
   REFRESH_COMPLETED: "Atualização concluída",
   CACHE_PRESSURE_CHANGED: "Pressão de cache",
   FOLDER_LISTED: "Pasta acessada",
+  PROVIDER_PROBLEM_CHANGED: "Provedor recusando o acesso",
 };
 
 /** T5-desktop ("mostrar o que está sendo feito"): rótulo por tipo de
@@ -1131,6 +1200,10 @@ function describeEvent(type: string, payload: Record<string, unknown>): { title:
   if (type === "FOLDER_LISTED") {
     const name = (typeof payload.name === "string" && payload.name) || "Raiz";
     return { title: LOG_LABELS.FOLDER_LISTED, detail: name };
+  }
+  if (type === "PROVIDER_PROBLEM_CHANGED") {
+    const problem = typeof payload.problem === "string" ? payload.problem : undefined;
+    return problem ? { title: LOG_LABELS.PROVIDER_PROBLEM_CHANGED, detail: problem } : { title: "Acesso ao provedor restabelecido" };
   }
   if (type === "OPERATION_PROGRESS") {
     const state = typeof payload.state === "string" ? payload.state : "";

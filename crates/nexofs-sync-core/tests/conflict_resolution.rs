@@ -81,7 +81,7 @@ async fn setup_content_conflict(core: &Arc<SyncCore>, root: nexofs_domain::ItemI
             size_bytes: 1,
             base_remote_version: None,
             content: Box::pin(b"mudanca de outro cliente".as_slice()),
-            resumable_session_token: None,
+            resumable_session_token: None, remote_item_id: None,
         })
         .await
         .unwrap();
@@ -207,7 +207,7 @@ async fn local_deleted_remote_modified_keep_local_deletes_for_real_using_the_fre
             size_bytes: 1,
             base_remote_version: None,
             content: Box::pin(b"mudanca de outro cliente".as_slice()),
-            resumable_session_token: None,
+            resumable_session_token: None, remote_item_id: None,
         })
         .await
         .unwrap();

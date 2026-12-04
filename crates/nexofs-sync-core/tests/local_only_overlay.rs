@@ -156,7 +156,7 @@ async fn a_remote_item_with_the_same_name_as_a_local_only_item_becomes_a_collisi
             size_bytes: 1,
             base_remote_version: None,
             content: Box::pin(b"outro conteudo, de outro cliente".as_slice()),
-            resumable_session_token: None,
+            resumable_session_token: None, remote_item_id: None,
         })
         .await
         .unwrap();
@@ -311,4 +311,48 @@ async fn excluding_an_already_synced_item_offers_keep_remote_or_remove_remote() 
         .await
         .unwrap();
     assert!(remote_removed.is_none(), "remover remoto precisa ter apagado de verdade");
+}
+
+#[tokio::test]
+async fn exported_rules_import_into_another_account_in_the_same_order() {
+    let (origin, ..) = build_core().await;
+    origin.add_ignore_rule(RuleTier::TechProfile, "node_modules/").await.unwrap();
+    origin.add_ignore_rule(RuleTier::Account, "*.log").await.unwrap();
+    origin.add_ignore_rule(RuleTier::Account, "!importante.log").await.unwrap();
+    let exported = origin.export_ignore_rules().await.unwrap();
+
+    let (destination, root, ..) = build_core().await;
+    let imported = destination.import_ignore_rules(&exported).await.unwrap();
+
+    assert_eq!((imported.added, imported.skipped), (3, 0));
+    let patterns: Vec<String> = destination.list_ignore_rules().await.unwrap().into_iter().map(|rule| rule.pattern).collect();
+    assert_eq!(patterns, ["node_modules/", "*.log", "!importante.log"]);
+    // A ordem vale: a exceção depois de `*.log` traz o arquivo de volta.
+    let kept = destination.create_local_item(root, "importante.log", ItemKind::File).await.unwrap();
+    let excluded = destination.create_local_item(root, "debug.log", ItemKind::File).await.unwrap();
+    assert_eq!(destination.get_item(kept).await.unwrap().unwrap().source_layer, "LOCAL");
+    assert_eq!(destination.get_item(excluded).await.unwrap().unwrap().source_layer, "LOCAL_ONLY");
+}
+
+#[tokio::test]
+async fn importing_a_gitignore_skips_comments_and_rules_already_present() {
+    let (core, ..) = build_core().await;
+    core.add_ignore_rule(RuleTier::Account, "target/").await.unwrap();
+
+    let gitignore = "# build\ntarget/\n\n*.tmp\n*.tmp\n.env\n";
+    let imported = core.import_ignore_rules(gitignore).await.unwrap();
+
+    assert_eq!((imported.added, imported.skipped), (2, 2));
+    let patterns: Vec<String> = core.list_ignore_rules().await.unwrap().into_iter().map(|rule| rule.pattern).collect();
+    assert_eq!(patterns, ["target/", "*.tmp", ".env"]);
+}
+
+#[tokio::test]
+async fn an_invalid_pattern_rejects_the_whole_file() {
+    let (core, ..) = build_core().await;
+
+    let err = core.import_ignore_rules("*.tmp\nfotos/{2023,2024\n").await.unwrap_err();
+
+    assert!(err.to_string().contains("fotos/{2023,2024"), "{err}");
+    assert!(core.list_ignore_rules().await.unwrap().is_empty(), "nada do arquivo pode ter sido gravado");
 }

@@ -239,7 +239,7 @@ async fn dispatch_uses_the_base_version_frozen_at_enqueue_time_not_one_bumped_by
             size_bytes: 1,
             base_remote_version: None,
             content: Box::pin(b"mudanca de outro cliente".as_slice()),
-            resumable_session_token: None,
+            resumable_session_token: None, remote_item_id: None,
         })
         .await
         .unwrap();
@@ -302,7 +302,7 @@ async fn deleting_after_an_incidental_refresh_still_detects_the_remote_change_as
             size_bytes: 1,
             base_remote_version: None,
             content: Box::pin(b"mudanca de outro cliente".as_slice()),
-            resumable_session_token: None,
+            resumable_session_token: None, remote_item_id: None,
         })
         .await
         .unwrap();
@@ -404,7 +404,7 @@ async fn dispatch_blocks_on_conflict_instead_of_overwriting_a_newer_remote_versi
             size_bytes: 1,
             base_remote_version: None,
             content: Box::pin(b"mudanca de outro cliente".as_slice()),
-            resumable_session_token: None,
+            resumable_session_token: None, remote_item_id: None,
         })
         .await
         .unwrap();

@@ -8,21 +8,23 @@ use std::path::PathBuf;
 #[derive(Debug, Clone)]
 pub struct NexoFsPaths {
     data_home: PathBuf,
+    cache_home: PathBuf,
     runtime_dir: Option<PathBuf>,
 }
 
 impl NexoFsPaths {
     /// Resolve a partir das variáveis de ambiente do processo atual.
     pub fn from_env() -> Self {
-        let data_home = std::env::var_os("XDG_DATA_HOME")
-            .map(PathBuf::from)
-            .filter(|p| p.is_absolute())
-            .unwrap_or_else(|| {
+        let xdg_dir = |variable: &str, fallback: &str| {
+            std::env::var_os(variable).map(PathBuf::from).filter(|p| p.is_absolute()).unwrap_or_else(|| {
                 let home = std::env::var_os("HOME").expect(
                     "HOME deve estar definido em uma sessão Linux; NexoFS não é suportado sem ele",
                 );
-                PathBuf::from(home).join(".local/share")
-            });
+                PathBuf::from(home).join(fallback)
+            })
+        };
+        let data_home = xdg_dir("XDG_DATA_HOME", ".local/share");
+        let cache_home = xdg_dir("XDG_CACHE_HOME", ".cache");
 
         let runtime_dir = std::env::var_os("XDG_RUNTIME_DIR")
             .map(PathBuf::from)
@@ -30,6 +32,7 @@ impl NexoFsPaths {
 
         Self {
             data_home,
+            cache_home,
             runtime_dir,
         }
     }
@@ -64,6 +67,12 @@ impl NexoFsPaths {
 
     pub fn overlay_dir(&self, namespace_id: &str) -> PathBuf {
         self.root().join("overlay").join(namespace_id)
+    }
+
+    /// O cache de miniaturas do freedesktop, compartilhado com o desktop:
+    /// fora da árvore do NexoFS, que só grava ali o que o desktop lê.
+    pub fn thumbnail_cache_dir(&self) -> PathBuf {
+        self.cache_home.join("thumbnails")
     }
 
     pub fn journal_dir(&self) -> PathBuf {

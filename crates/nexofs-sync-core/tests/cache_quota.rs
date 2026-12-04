@@ -58,7 +58,7 @@ async fn evicts_oldest_hydrated_item_when_over_quota_but_keeps_open_ones() {
                 size_bytes: content.len() as u64,
                 base_remote_version: None,
                 content: Box::pin(std::io::Cursor::new(content)),
-                resumable_session_token: None,
+                resumable_session_token: None, remote_item_id: None,
             })
             .await
             .unwrap();

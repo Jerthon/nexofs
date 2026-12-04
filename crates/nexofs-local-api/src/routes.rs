@@ -187,6 +187,51 @@ async fn delete_ignore_rule(State(state): State<AppState>, Path((namespace_id_ra
     }
 }
 
+/// `GET /v1/namespaces/{id}/ignore-rules/export`: as regras no formato do
+/// `.gitignore`, como texto dentro do JSON (o cliente da API só lê JSON).
+async fn get_export_ignore_rules(State(state): State<AppState>, Path(namespace_id_raw): Path<String>) -> (StatusCode, Json<Value>) {
+    let Ok(uuid) = uuid::Uuid::parse_str(&namespace_id_raw) else {
+        return (StatusCode::BAD_REQUEST, Json(json!({"error": {"code": "INVALID_ID", "message": "namespace_id inválido"}})));
+    };
+    let Some(sync_core) = state.sync_core_for(NamespaceId(uuid)).await else {
+        return (StatusCode::NOT_FOUND, Json(json!({"error": {"code": "NOT_FOUND", "message": "namespace desconhecido ou não montado"}})));
+    };
+
+    match sync_core.export_ignore_rules().await {
+        Ok(content) => (StatusCode::OK, Json(json!({ "content": content }))),
+        Err(err) => (StatusCode::INTERNAL_SERVER_ERROR, Json(json!({"error": {"code": "INTERNAL", "message": err.to_string()}}))),
+    }
+}
+
+#[derive(serde::Deserialize)]
+struct ImportIgnoreRulesRequest {
+    content: String,
+}
+
+/// `POST /v1/namespaces/{id}/ignore-rules/import`: um arquivo no formato do
+/// `.gitignore` vira regras da conta. Um padrão inválido recusa o arquivo
+/// inteiro com `INVALID_PATTERN`, sem gravar nada.
+async fn post_import_ignore_rules(
+    State(state): State<AppState>,
+    Path(namespace_id_raw): Path<String>,
+    Json(body): Json<ImportIgnoreRulesRequest>,
+) -> (StatusCode, Json<Value>) {
+    let Ok(uuid) = uuid::Uuid::parse_str(&namespace_id_raw) else {
+        return (StatusCode::BAD_REQUEST, Json(json!({"error": {"code": "INVALID_ID", "message": "namespace_id inválido"}})));
+    };
+    let Some(sync_core) = state.sync_core_for(NamespaceId(uuid)).await else {
+        return (StatusCode::NOT_FOUND, Json(json!({"error": {"code": "NOT_FOUND", "message": "namespace desconhecido ou não montado"}})));
+    };
+
+    match sync_core.import_ignore_rules(&body.content).await {
+        Ok(imported) => (StatusCode::OK, Json(json!({"added": imported.added, "skipped": imported.skipped}))),
+        Err(nexofs_sync_core::SyncError::InvalidIgnorePattern(err)) => {
+            (StatusCode::BAD_REQUEST, Json(json!({"error": {"code": "INVALID_PATTERN", "message": err.to_string()}})))
+        }
+        Err(err) => (StatusCode::INTERNAL_SERVER_ERROR, Json(json!({"error": {"code": "INTERNAL", "message": err.to_string()}}))),
+    }
+}
+
 /// `GET /v1/namespaces/{id}/ignore-profiles/suggestions` (T4-04): perfis de
 /// tecnologia sugeridos a partir de manifestos na raiz — nunca aplicados
 /// sozinhos (SPEC §17.4).
@@ -672,9 +717,21 @@ async fn get_accounts(State(state): State<AppState>) -> Json<Value> {
     Json(json!({ "accounts": state.mounted.read().await.accounts }))
 }
 
-/// `GET /v1/namespaces` (SPEC §20.3).
+/// `GET /v1/namespaces` (SPEC §20.3). `provider_problem`: por que o
+/// provedor está recusando todas as chamadas desta conta, quando está;
+/// "montada" sozinho escondia uma pasta que nunca ia listar nada.
 async fn get_namespaces(State(state): State<AppState>) -> Json<Value> {
-    Json(json!({ "namespaces": state.mounted.read().await.namespace_summaries }))
+    let mounted = state.mounted.read().await;
+    let namespaces: Vec<Value> = mounted
+        .namespace_summaries
+        .iter()
+        .map(|summary| {
+            let mut entry = serde_json::to_value(summary).unwrap_or_default();
+            entry["provider_problem"] = json!(mounted.namespaces.get(&summary.namespace_id).and_then(|core| core.provider_problem()));
+            entry
+        })
+        .collect();
+    Json(json!({ "namespaces": namespaces }))
 }
 
 fn parse_account_id(raw: &str) -> Result<AccountId, (StatusCode, Json<Value>)> {
@@ -1096,6 +1153,8 @@ pub fn router(state: AppState) -> Router {
         .route("/v1/namespaces/{id}/refresh", post(post_refresh))
         .route("/v1/namespaces/{id}/sync-now", post(post_sync_now))
         .route("/v1/namespaces/{id}/ignore-rules", get(get_ignore_rules).post(post_add_ignore_rule))
+        .route("/v1/namespaces/{id}/ignore-rules/export", get(get_export_ignore_rules))
+        .route("/v1/namespaces/{id}/ignore-rules/import", post(post_import_ignore_rules))
         .route("/v1/namespaces/{id}/ignore-rules/{rule_id}", axum::routing::delete(delete_ignore_rule))
         .route("/v1/namespaces/{id}/ignore-profiles/suggestions", get(get_ignore_profile_suggestions))
         .route("/v1/namespaces/{id}/ignore-profiles/apply", post(post_apply_ignore_profile))

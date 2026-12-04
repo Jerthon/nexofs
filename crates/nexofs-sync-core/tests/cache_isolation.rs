@@ -39,7 +39,7 @@ async fn namespace_with_hydrated_file(
             size_bytes: content.len() as u64,
             base_remote_version: None,
             content: Box::pin(content),
-            resumable_session_token: None,
+            resumable_session_token: None, remote_item_id: None,
         })
         .await
         .unwrap();

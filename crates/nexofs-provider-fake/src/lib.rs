@@ -22,6 +22,7 @@ struct FakeItem {
     parent_remote_item_id: Option<String>,
     name: String,
     kind: ItemKind,
+    mime_type: Option<String>,
     content: Vec<u8>,
     version: u64,
     deleted: bool,
@@ -38,7 +39,7 @@ impl FakeItem {
             name: self.name.clone(),
             kind: self.kind,
             size_bytes: self.content.len() as u64,
-            mime_type: None,
+            mime_type: self.mime_type.clone(),
             remote_version: Some(self.version.to_string()),
             remote_content_version: Some(self.version.to_string()),
             remote_modified_at_unix: Some(FAKE_CLOCK_START + self.version as i64),
@@ -64,9 +65,12 @@ pub struct FakeProvider {
     state: Mutex<HashMap<String, NamespaceState>>,
     download_delay: Mutex<Option<std::time::Duration>>,
     downloads: std::sync::atomic::AtomicUsize,
+    thumbnail: Mutex<Option<(Vec<u8>, std::time::Duration)>>,
 }
 
 const DEFAULT_NAMESPACE: &str = "fake-namespace";
+/// Como um documento do Google Docs: existe, mas não tem bytes para baixar.
+pub const NATIVE_DOCUMENT_MIME_TYPE: &str = "application/x-nexofs-fake-native-document";
 /// Hora do servidor bem distante da hora local, para um teste perceber
 /// quando o sistema de arquivos troca a hora local pela da nuvem.
 const FAKE_CLOCK_START: i64 = 1_600_000_000;
@@ -119,8 +123,36 @@ impl FakeProvider {
         children
     }
 
+    /// Arquivo novo em `parent_remote_item_id` mesmo que já exista outro com
+    /// o mesmo nome, como o Google Drive permite. Devolve o id remoto.
+    pub fn add_file(&self, namespace_remote_id: &str, parent_remote_item_id: Option<&str>, name: &str, mime_type: Option<&str>, content: &[u8]) -> String {
+        let mut state = self.state.lock().unwrap();
+        let ns = state.entry(namespace_remote_id.to_string()).or_default();
+        ns.next_id += 1;
+        let id = format!("fake-item-{}", ns.next_id);
+        let item = FakeItem {
+            remote_item_id: id.clone(),
+            parent_remote_item_id: parent_remote_item_id.map(str::to_string),
+            name: name.to_string(),
+            kind: ItemKind::File,
+            mime_type: mime_type.map(str::to_string),
+            content: content.to_vec(),
+            version: 1,
+            deleted: false,
+        };
+        ns.change_log.push(RemoteChange::Upserted(item.to_remote_item()));
+        ns.items.insert(id.clone(), item);
+        id
+    }
+
     pub fn download_count(&self) -> usize {
         self.downloads.load(std::sync::atomic::Ordering::SeqCst)
+    }
+
+    /// Todo arquivo passa a ter `image` como miniatura, entregue `delay`
+    /// depois do pedido.
+    pub fn serve_thumbnails(&self, image: Vec<u8>, delay: std::time::Duration) {
+        *self.thumbnail.lock().unwrap() = Some((image, delay));
     }
 
     /// Simula uma rede lenta: cada download espera `delay` antes de começar.
@@ -306,6 +338,10 @@ impl CloudProvider for FakeProvider {
         })
     }
 
+    fn can_download(&self, mime_type: Option<&str>) -> bool {
+        mime_type != Some(NATIVE_DOCUMENT_MIME_TYPE)
+    }
+
     async fn open_download(&self, request: DownloadRequest) -> ProviderResult<DownloadHandle> {
         self.downloads.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
         let delay = *self.download_delay.lock().unwrap();
@@ -337,6 +373,24 @@ impl CloudProvider for FakeProvider {
         })
     }
 
+    async fn fetch_thumbnail(&self, request: ThumbnailRequest) -> ProviderResult<Option<Vec<u8>>> {
+        let is_file = self
+            .state
+            .lock()
+            .unwrap()
+            .get(&request.namespace_remote_id)
+            .and_then(|ns| ns.items.get(request.remote_item_id.as_ref()))
+            .is_some_and(|item| !item.deleted && item.kind == ItemKind::File);
+        let configured = self.thumbnail.lock().unwrap().clone();
+        match configured {
+            Some((image, delay)) if is_file => {
+                tokio::time::sleep(delay).await;
+                Ok(Some(image))
+            }
+            _ => Ok(None),
+        }
+    }
+
     async fn upload(&self, mut request: UploadRequest) -> ProviderResult<UploadResult> {
         let mut content = Vec::with_capacity(request.size_bytes as usize);
         request
@@ -348,16 +402,19 @@ impl CloudProvider for FakeProvider {
         let mut state = self.state.lock().unwrap();
         let ns = state.entry(request.namespace_remote_id.clone()).or_default();
 
-        let existing_id = ns
-            .items
-            .values()
-            .find(|i| {
-                !i.deleted
-                    && i.name == request.name
-                    && i.parent_remote_item_id
-                        == request.parent_remote_item_id.as_ref().map(|id| id.0.clone())
-            })
-            .map(|i| i.remote_item_id.clone());
+        let existing_id = match &request.remote_item_id {
+            Some(id) => ns.items.get(id.as_ref()).filter(|i| !i.deleted).map(|i| i.remote_item_id.clone()),
+            None => ns
+                .items
+                .values()
+                .find(|i| {
+                    !i.deleted
+                        && i.name == request.name
+                        && i.parent_remote_item_id
+                            == request.parent_remote_item_id.as_ref().map(|id| id.0.clone())
+                })
+                .map(|i| i.remote_item_id.clone()),
+        };
 
         let item = if let Some(id) = existing_id {
             let item = ns.items.get_mut(&id).expect("id veio do próprio mapa");
@@ -373,6 +430,7 @@ impl CloudProvider for FakeProvider {
                 parent_remote_item_id: request.parent_remote_item_id.map(|p| p.0),
                 name: request.name,
                 kind: ItemKind::File,
+                mime_type: None,
                 content,
                 version: 1,
                 deleted: false,
@@ -403,6 +461,7 @@ impl CloudProvider for FakeProvider {
             parent_remote_item_id: request.parent_remote_item_id.map(|p| p.0),
             name: request.name,
             kind: ItemKind::Directory,
+            mime_type: None,
             content: Vec::new(),
             version: 1,
             deleted: false,
@@ -504,7 +563,7 @@ mod tests {
                 size_bytes: 5,
                 base_remote_version: None,
                 content: Box::pin(InMemoryReader::new(b"hello".to_vec())),
-                resumable_session_token: None,
+                resumable_session_token: None, remote_item_id: None,
             })
             .await
             .unwrap();
@@ -537,7 +596,7 @@ mod tests {
                 size_bytes: 1,
                 base_remote_version: None,
                 content: Box::pin(InMemoryReader::new(b"a".to_vec())),
-                resumable_session_token: None,
+                resumable_session_token: None, remote_item_id: None,
             })
             .await
             .unwrap();
@@ -552,7 +611,7 @@ mod tests {
                 size_bytes: 1,
                 base_remote_version: Some("999".to_string()),
                 content: Box::pin(InMemoryReader::new(b"b".to_vec())),
-                resumable_session_token: None,
+                resumable_session_token: None, remote_item_id: None,
             })
             .await;
 

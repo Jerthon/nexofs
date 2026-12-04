@@ -16,11 +16,11 @@ NexoFS monta contas de nuvem (OneDrive, Google Drive) como um sistema de arquivo
 ## Funcionalidades
 
 - **Multi-provedor**: OneDrive e Google Drive hoje, arquitetura pronta para novos provedores (`CloudProvider` trait — ver [ADR-006](docs/adr/0006-provider-neutral-core.md)).
-- **Indexação preguiçosa**: nada é baixado ou listado até que o usuário navegue até lá — sem varredura inicial de nuvens gigantes ([ADR-008](docs/adr/0008-lazy-indexing-por-padrao.md)). Geradores de miniatura (Dolphin/KIO, GNOME, Tumbler) e extratores de conteúdo (Baloo, Tracker/LocalSearch) só leem arquivos que já estão baixados; os outros aparecem com o ícone genérico até serem abertos, em vez de a pasta inteira ser baixada para gerar miniaturas.
+- **Indexação preguiçosa**: nada é baixado ou listado até que o usuário navegue até lá — sem varredura inicial de nuvens gigantes ([ADR-008](docs/adr/0008-lazy-indexing-por-padrao.md)). Geradores de miniatura (Dolphin/KIO, GNOME, Tumbler) e extratores de conteúdo (Baloo, Tracker/LocalSearch) só leem arquivos que já estão baixados, em vez de a pasta inteira ser baixada para gerar miniaturas. Para os outros, a miniatura vem pronta do OneDrive ou do Google Drive (alguns KB por arquivo), entra no cache de miniaturas do desktop (`~/.cache/thumbnails`) e aparece na pasta aberta assim que chega. Remover a conta apaga essas miniaturas.
 - **Salvar como os editores salvam**: LibreOffice, gedit e o "Substituir" do Nautilus gravam num temporário e renomeiam por cima do original; o arquivo da nuvem recebe uma versão nova e mantém o histórico de versões e os links de compartilhamento. A hora de modificação é a da última gravação local e não muda quando o envio termina.
 - **Fixação seletiva (pin)**: qualquer arquivo ou pasta pode ser marcado para ficar sempre disponível offline; o resto permanece "só na nuvem" até ser aberto.
 - **Cache de conteúdo local** com contabilização por conta (limpo / modificado / parcial / mantido localmente).
-- **Exclusões estilo `.gitignore`**, com perfis sugeridos automaticamente a partir de manifestos do projeto (`package.json`, `Cargo.toml`, etc.).
+- **Exclusões estilo `.gitignore`**, com perfis sugeridos automaticamente a partir de manifestos do projeto (`package.json`, `Cargo.toml`, etc.). A lista pode ser exportada para um arquivo no formato do `.gitignore` e importada em outra conta ou outro computador; importar um `.gitignore` de projeto também funciona.
 - **Resolução de conflitos nunca-silenciosa**: nenhuma escrita concorrente é descartada sem o usuário decidir o que fazer ([ADR-012](docs/adr/0012-conflitos-nunca-sobrescrevem-silenciosamente.md)).
 - **Interface desktop** (Tauri) com abas para contas, arquivos, exclusões, operações, conflitos, cache, log de sincronização em tempo real e status do serviço `nexofsd` (iniciar/parar/reiniciar, com confirmação).
 - **CLI de administração** (`nexofs`) para tudo que a interface gráfica faz, útil para servidores/scripts.
@@ -106,6 +106,12 @@ No OneDrive, as pastas de grupos e sites adicionadas com **Adicionar atalho a Me
 
 Para acessar essas pastas, o NexoFS pede a permissão `Files.ReadWrite.All`. Contas conectadas antes dessa mudança aparecem como **Requer login** uma vez, para autorizar a permissão nova.
 
+No Google Drive:
+
+- Uma pasta pode ter dois arquivos com o mesmo nome. Localmente, o segundo aparece como `Nome (2).ext` (e assim por diante); o nome na nuvem não muda.
+- Documentos, Planilhas e Apresentações do Google aparecem na pasta, mas não abrem pelo NexoFS: abra-os no navegador.
+- Se a conta aparecer como **Sem acesso**, o Google está recusando as chamadas da conta. A mensagem do Google aparece logo abaixo da conta; a mais comum é a Drive API desativada no projeto do Google Cloud dono das credenciais, que se resolve ativando a API no link indicado.
+
 ### CLI
 
 ```bash
@@ -115,6 +121,8 @@ nexofs namespaces                               # contas montadas
 nexofs pin <namespace_id> <item_id> --recursive # mantém disponível offline
 nexofs conflicts                                # conflitos abertos
 nexofs conflict-resolve <conflict_id> KEEP_LOCAL
+nexofs ignore-rules-export <namespace_id> > exclusoes.txt   # exclusões no formato do .gitignore
+nexofs ignore-rules-import <namespace_id> exclusoes.txt     # importa (tudo ou nada; repetidas são puladas)
 ```
 
 Rode `nexofs --help` para o catálogo completo de comandos.

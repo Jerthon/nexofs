@@ -47,3 +47,14 @@ fn unconfigured_provider_refuses_login_before_opening_the_browser() {
     let configured = GoogleDriveConfig { client_id: "id".into(), client_secret: "secret".into(), ..Default::default() };
     assert!(nexofs_provider_googledrive::GoogleDriveProvider::new(configured).ensure_configured().is_ok());
 }
+
+#[test]
+fn native_google_documents_have_nothing_to_download_but_their_folders_and_uploads_do() {
+    use nexofs_provider_api::CloudProvider;
+
+    let provider = nexofs_provider_googledrive::GoogleDriveProvider::new(GoogleDriveConfig::default());
+    assert!(!provider.can_download(Some("application/vnd.google-apps.document")));
+    assert!(!provider.can_download(Some("application/vnd.google-apps.spreadsheet")));
+    assert!(provider.can_download(Some("application/vnd.openxmlformats-officedocument.wordprocessingml.document")));
+    assert!(provider.can_download(None));
+}

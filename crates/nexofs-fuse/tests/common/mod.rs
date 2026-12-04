@@ -43,7 +43,7 @@ pub async fn upload(provider: &dyn CloudProvider, namespace: &str, parent: &Remo
             size_bytes: content.len() as u64,
             base_remote_version: None,
             content: Box::pin(content),
-            resumable_session_token: None,
+            resumable_session_token: None, remote_item_id: None,
         })
         .await
         .unwrap()
@@ -53,6 +53,7 @@ pub async fn upload(provider: &dyn CloudProvider, namespace: &str, parent: &Remo
 
 pub struct Mounted {
     pub mountpoint: std::path::PathBuf,
+    pub thumbnail_cache_dir: std::path::PathBuf,
     pub core: Arc<SyncCore>,
     _session: nexofs_fuse::BackgroundSession,
     _dir: tempfile::TempDir,
@@ -89,7 +90,8 @@ pub async fn mount(provider: Arc<dyn CloudProvider>, namespace_remote_id: &str) 
 
     let mountpoint = dir.path().join("mnt");
     std::fs::create_dir(&mountpoint).unwrap();
-    let session = nexofs_fuse::mount(core.clone(), root, &mountpoint, provider_id, account_id, namespace_id).unwrap();
-    Mounted { mountpoint, core, _session: session, _dir: dir }
+    let thumbnail_cache_dir = dir.path().join("thumbnails");
+    let session = nexofs_fuse::mount(core.clone(), root, &mountpoint, provider_id, account_id, namespace_id, thumbnail_cache_dir.clone()).unwrap();
+    Mounted { mountpoint, thumbnail_cache_dir, core, _session: session, _dir: dir }
 }
 

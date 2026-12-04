@@ -9,7 +9,7 @@ mod model;
 mod per_key_lock;
 mod queries;
 
-pub use crate::core::{Renamed, SyncCore, SyncCoreContext};
+pub use crate::core::{IgnoreImport, Renamed, SyncCore, SyncCoreContext};
 pub use error::SyncError;
 pub use events::{EventBus, SyncEvent};
 pub use crate::core::{ConflictSummary, NamespaceDiagnostics, OperationsFilter, OperationsPage};

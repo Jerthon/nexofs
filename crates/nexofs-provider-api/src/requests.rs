@@ -70,6 +70,15 @@ pub struct ListChangesRequest {
     pub cursor: ChangeCursor,
 }
 
+/// `max_side`: maior lado, em pixels, da imagem pedida.
+#[derive(Debug, Clone)]
+pub struct ThumbnailRequest {
+    pub account: ProviderAccountContext,
+    pub namespace_remote_id: String,
+    pub remote_item_id: RemoteItemId,
+    pub max_side: u32,
+}
+
 #[derive(Debug, Clone)]
 pub struct DownloadRequest {
     pub account: ProviderAccountContext,
@@ -105,6 +114,10 @@ pub struct UploadRequest {
     pub content: Pin<Box<dyn AsyncRead + Send>>,
     /// Token opaco de sessão resumível já em andamento, se houver (FR-UP-004).
     pub resumable_session_token: Option<String>,
+    /// O item da nuvem que esta escrita substitui; `None` para um arquivo
+    /// novo. Onde a pasta aceita nomes repetidos (Google Drive), procurar
+    /// pelo nome pode achar o arquivo errado.
+    pub remote_item_id: Option<RemoteItemId>,
 }
 
 impl std::fmt::Debug for UploadRequest {
@@ -114,6 +127,7 @@ impl std::fmt::Debug for UploadRequest {
             .field("name", &self.name)
             .field("size_bytes", &self.size_bytes)
             .field("base_remote_version", &self.base_remote_version)
+            .field("remote_item_id", &self.remote_item_id)
             .finish_non_exhaustive()
     }
 }

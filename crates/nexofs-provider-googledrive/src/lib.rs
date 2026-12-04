@@ -41,7 +41,7 @@ mod mapping;
 pub use config::GoogleDriveConfig;
 
 use async_trait::async_trait;
-use dto::{GoogleChangeList, GoogleFile, GoogleFileList, GoogleStartPageToken, GoogleUserInfo, TokenResponse, FOLDER_MIME_TYPE};
+use dto::{GoogleChangeList, GoogleFile, GoogleFileList, GoogleStartPageToken, GoogleThumbnail, GoogleUserInfo, TokenResponse, FOLDER_MIME_TYPE};
 use futures_util::TryStreamExt;
 use http_error::{ensure_success, map_transport_error};
 use mapping::map_file;
@@ -54,6 +54,12 @@ use url::Url;
 const DRIVE_BASE: &str = "https://www.googleapis.com/drive/v3";
 const UPLOAD_BASE: &str = "https://www.googleapis.com/upload/drive/v3";
 const USERINFO_URL: &str = "https://www.googleapis.com/oauth2/v2/userinfo";
+/// Docs, Planilhas, Apresentações, Formulários, atalhos: arquivos que só
+/// existem no editor online e não têm bytes para baixar com `alt=media`.
+const GOOGLE_APPS_MIME_PREFIX: &str = "application/vnd.google-apps.";
+/// `id` porque `GoogleFile` exige o campo: pedir só `version` fazia toda
+/// checagem falhar ao decodificar a resposta.
+const VERSION_FIELDS: &str = "id,version,trashed";
 const FILE_FIELDS: &str = "id,name,mimeType,size,version,md5Checksum,parents,modifiedTime,createdTime,trashed";
 /// Múltiplo de 256 KiB exigido pela Drive API para blocos intermediários de
 /// upload resumível (documentação oficial); 8 MiB equilibra número de
@@ -137,11 +143,13 @@ impl GoogleDriveProvider {
     /// a escrita seguinte tecnicamente ainda é possível), mas ainda detecta
     /// a esmagadora maioria das edições concorrentes que T3-07/FR-UP-006
     /// existem para pegar, em vez de nunca checar nada.
-    async fn check_version_precondition(&self, remote_item_id: &str, base_version: &str, token: &SecretToken) -> ProviderResult<()> {
-        let current: GoogleFile = self.get_json(&format!("{DRIVE_BASE}/files/{remote_item_id}?fields=version"), token).await?;
-        match current.version {
-            Some(v) if v == base_version => Ok(()),
-            _ => Err(ProviderError::new(ProviderErrorKind::VersionConflict, "a versão remota mudou desde a última sincronização conhecida deste item")),
+    async fn check_version_precondition(&self, remote_item_id: &str, base_version: Option<&str>, token: &SecretToken) -> ProviderResult<GoogleFile> {
+        let current: GoogleFile = self.get_json(&format!("{DRIVE_BASE}/files/{remote_item_id}?fields={VERSION_FIELDS}"), token).await?;
+        match base_version {
+            Some(base) if current.version.as_deref() != Some(base) => {
+                Err(ProviderError::new(ProviderErrorKind::VersionConflict, "a versão remota mudou desde a última sincronização conhecida deste item"))
+            }
+            _ => Ok(current),
         }
     }
 
@@ -154,7 +162,12 @@ impl GoogleDriveProvider {
     ) -> ProviderResult<String> {
         let mut body = serde_json::json!({ "name": name });
         let (method, url) = match existing_file_id {
-            Some(id) => (Method::PATCH, format!("{UPLOAD_BASE}/files/{id}?uploadType=resumable")),
+            // Só o conteúdo: o nome local de uma duplicata ("Ata (2).pdf")
+            // não é o nome do arquivo na nuvem e não deve renomeá-lo.
+            Some(id) => {
+                body = serde_json::json!({});
+                (Method::PATCH, format!("{UPLOAD_BASE}/files/{id}?uploadType=resumable"))
+            }
             None => {
                 if let Some(parent) = parent {
                     body["parents"] = serde_json::json!([parent.as_ref()]);
@@ -447,6 +460,10 @@ impl CloudProvider for GoogleDriveProvider {
         Ok(ChangePage { changes, next_cursor: ChangeCursor(next_cursor), has_more })
     }
 
+    fn can_download(&self, mime_type: Option<&str>) -> bool {
+        !mime_type.is_some_and(|mime| mime.starts_with(GOOGLE_APPS_MIME_PREFIX))
+    }
+
     async fn open_download(&self, request: DownloadRequest) -> ProviderResult<DownloadHandle> {
         let url = format!("{DRIVE_BASE}/files/{}?alt=media", request.remote_item_id.as_ref());
         let mut builder = self.http.get(&url).bearer_auth(request.account.access_token.expose());
@@ -463,26 +480,45 @@ impl CloudProvider for GoogleDriveProvider {
         Ok(DownloadHandle { reader: Box::pin(reader), content_length, remote_content_version: None })
     }
 
+    async fn fetch_thumbnail(&self, request: ThumbnailRequest) -> ProviderResult<Option<Vec<u8>>> {
+        let token = &request.account.access_token;
+        let url = format!("{DRIVE_BASE}/files/{}?fields=thumbnailLink", request.remote_item_id.as_ref());
+        let file: GoogleThumbnail = self.get_json(&url, token).await?;
+        let Some(link) = file.thumbnail_link.filter(|link| is_google_https(link)) else {
+            return Ok(None);
+        };
+        let response = self.http.get(sized_thumbnail_link(&link, request.max_side)).bearer_auth(token.expose()).send().await.map_err(map_transport_error)?;
+        let response = ensure_success(response).await?;
+        Ok(Some(response.bytes().await.map_err(map_transport_error)?.to_vec()))
+    }
+
     async fn upload(&self, request: UploadRequest) -> ProviderResult<UploadResult> {
         // Desestruturar antes de qualquer `.await` evita reter uma
         // referência a `UploadRequest` através do ponto de suspensão (mesmo
         // motivo documentado em `OneDriveProvider::upload_resumable`).
-        let UploadRequest { account, namespace_remote_id: _, parent_remote_item_id, name, size_bytes, base_remote_version, content, resumable_session_token } =
+        let UploadRequest { account, namespace_remote_id: _, parent_remote_item_id, name, size_bytes, base_remote_version, content, resumable_session_token, remote_item_id } =
             request;
 
-        let existing = if resumable_session_token.is_none() {
-            self.find_child_by_name(parent_remote_item_id.as_ref(), &name, &account.access_token).await?
-        } else {
-            None
+        // A pasta pode ter dois arquivos com este nome: com o id conhecido,
+        // atualiza exatamente o item que foi editado.
+        let existing_id = match (&resumable_session_token, remote_item_id) {
+            (Some(_), _) => None,
+            (None, Some(id)) => Some(id.0),
+            (None, None) => self.find_child_by_name(parent_remote_item_id.as_ref(), &name, &account.access_token).await?.map(|file| file.id),
         };
 
-        if let (Some(existing), Some(base_version)) = (&existing, &base_remote_version) {
-            self.check_version_precondition(&existing.id, base_version, &account.access_token).await?;
+        if let Some(existing_id) = &existing_id {
+            let current = self.check_version_precondition(existing_id, base_remote_version.as_deref(), &account.access_token).await?;
+            // Atualizar um arquivo na lixeira esconderia a edição lá dentro;
+            // como apagado, vira o conflito "apagado na nuvem, editado aqui".
+            if current.trashed {
+                return Err(ProviderError::new(ProviderErrorKind::NotFound, "o arquivo foi para a lixeira na nuvem"));
+            }
         }
 
         let upload_url = match resumable_session_token {
             Some(token) => token,
-            None => self.create_upload_session(parent_remote_item_id.as_ref(), &name, existing.as_ref().map(|f| f.id.as_str()), &account.access_token).await?,
+            None => self.create_upload_session(parent_remote_item_id.as_ref(), &name, existing_id.as_deref(), &account.access_token).await?,
         };
 
         let item = self.upload_via_session(&upload_url, content, size_bytes).await?;
@@ -512,7 +548,7 @@ impl CloudProvider for GoogleDriveProvider {
 
     async fn move_item(&self, request: MoveItemRequest) -> ProviderResult<RemoteItem> {
         if let Some(base_version) = &request.base_remote_version {
-            self.check_version_precondition(request.remote_item_id.as_ref(), base_version, &request.account.access_token).await?;
+            self.check_version_precondition(request.remote_item_id.as_ref(), Some(base_version), &request.account.access_token).await?;
         }
 
         let mut body = serde_json::Map::new();
@@ -557,7 +593,7 @@ impl CloudProvider for GoogleDriveProvider {
 
     async fn delete_item(&self, request: DeleteItemRequest) -> ProviderResult<()> {
         if let Some(base_version) = &request.base_remote_version {
-            self.check_version_precondition(request.remote_item_id.as_ref(), base_version, &request.account.access_token).await?;
+            self.check_version_precondition(request.remote_item_id.as_ref(), Some(base_version), &request.account.access_token).await?;
         }
         // "Excluir" no Drive, como no OneDrive (`capabilities.trash =
         // true`), move para a lixeira em vez de apagar de vez — reversível
@@ -588,5 +624,60 @@ impl CloudProvider for GoogleDriveProvider {
         let response = ensure_success(response).await?;
         let item: GoogleFile = response.json().await.map_err(map_transport_error)?;
         Ok(map_file(item))
+    }
+}
+
+/// O token só segue o `thumbnailLink` para um servidor do próprio Google por
+/// HTTPS: o link vem da resposta da API, e o token não pode ir parar em
+/// outro lugar se ela vier diferente do esperado.
+fn is_google_https(link: &str) -> bool {
+    reqwest::Url::parse(link).is_ok_and(|url| {
+        url.scheme() == "https"
+            && url.host_str().is_some_and(|host| {
+                ["googleusercontent.com", "google.com"].iter().any(|domain| host == *domain || host.ends_with(&format!(".{domain}")))
+            })
+    })
+}
+
+/// O `thumbnailLink` termina com o tamanho (`=s220`); trocá-lo pede ao
+/// Google outra resolução da mesma imagem.
+fn sized_thumbnail_link(link: &str, max_side: u32) -> String {
+    match link.rsplit_once("=s") {
+        Some((base, size)) if !size.is_empty() && size.bytes().all(|b| b.is_ascii_digit()) => format!("{base}=s{max_side}"),
+        _ => link.to_string(),
+    }
+}
+
+#[cfg(test)]
+mod version_check_tests {
+    #[test]
+    fn the_version_check_response_decodes() {
+        let fields: Vec<&str> = super::VERSION_FIELDS.split(',').collect();
+        let response: serde_json::Map<String, serde_json::Value> = fields
+            .iter()
+            .map(|field| (field.to_string(), if *field == "trashed" { serde_json::json!(false) } else { serde_json::json!("7") }))
+            .collect();
+        let file: super::GoogleFile = serde_json::from_value(serde_json::Value::Object(response)).unwrap();
+        assert_eq!(file.version.as_deref(), Some("7"));
+    }
+}
+
+#[cfg(test)]
+mod thumbnail_tests {
+    use super::sized_thumbnail_link;
+
+    #[test]
+    fn the_token_only_follows_thumbnail_links_to_google() {
+        assert!(super::is_google_https("https://lh3.googleusercontent.com/drive-storage/AbC=s220"));
+        assert!(super::is_google_https("https://drive.google.com/thumbnail?id=1"));
+        assert!(!super::is_google_https("http://lh3.googleusercontent.com/AbC=s220"));
+        assert!(!super::is_google_https("https://googleusercontent.com.example.net/AbC"));
+        assert!(!super::is_google_https("https://example.net/?u=https://lh3.googleusercontent.com/"));
+    }
+
+    #[test]
+    fn asks_google_for_the_size_the_desktop_cache_uses() {
+        assert_eq!(sized_thumbnail_link("https://lh3.googleusercontent.com/drive-storage/AbC=s220", 256), "https://lh3.googleusercontent.com/drive-storage/AbC=s256");
+        assert_eq!(sized_thumbnail_link("https://lh3.googleusercontent.com/x/AbC", 256), "https://lh3.googleusercontent.com/x/AbC");
     }
 }

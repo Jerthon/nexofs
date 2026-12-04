@@ -147,6 +147,36 @@ async fn accounts_and_namespaces_reflect_the_summaries_given_at_startup() {
 }
 
 #[tokio::test]
+async fn a_mounted_account_whose_provider_refuses_every_call_says_why() {
+    let (namespace_id, sync_core, provider, root) = build_sync_core().await;
+    let account_id = AccountId::new();
+    let mut namespaces = HashMap::new();
+    namespaces.insert(namespace_id, sync_core.clone());
+    let namespace_summaries = vec![NamespaceSummary {
+        namespace_id,
+        account_id,
+        display_name: "Conta Fake".to_string(),
+        mount_path: "/home/user/NexoFS/ContaFake".to_string(),
+        mount_state: "MOUNTED".to_string(),
+    }];
+    let state = AppState::new(namespaces, Vec::new(), namespace_summaries, Arc::new(ProviderApiGovernor::new()), Arc::new(EventBus::new()), 1024, std::env::temp_dir());
+    let socket_path = serve_and_get_socket(state).await;
+
+    provider.queue_failure(nexofs_provider_api::ProviderErrorKind::ServiceDisabled);
+    assert!(sync_core.list_children(root).await.is_err());
+    let (status, body) = http_request(&socket_path, &get("/v1/namespaces")).await;
+    assert_eq!(status, 200);
+    let body: serde_json::Value = serde_json::from_str(&body).unwrap();
+    assert_eq!(body["namespaces"][0]["mount_state"], "MOUNTED");
+    assert!(body["namespaces"][0]["provider_problem"].as_str().is_some_and(|message| !message.is_empty()), "corpo: {body}");
+
+    sync_core.list_children(root).await.unwrap();
+    let (_, body) = http_request(&socket_path, &get("/v1/namespaces")).await;
+    let body: serde_json::Value = serde_json::from_str(&body).unwrap();
+    assert!(body["namespaces"][0]["provider_problem"].is_null(), "corpo: {body}");
+}
+
+#[tokio::test]
 async fn add_account_without_a_channel_configured_reports_not_supported() {
     let state = AppState::new(HashMap::new(), Vec::new(), Vec::new(), Arc::new(ProviderApiGovernor::new()), Arc::new(EventBus::new()), 1024, std::env::temp_dir());
     let socket_path = serve_and_get_socket(state).await;
@@ -474,4 +504,31 @@ async fn ignore_rules_can_be_created_listed_and_removed_over_the_api() {
     // Remover de novo (id já não existe) responde 404, não um falso sucesso.
     let (status, _) = http_request(&socket_path, &delete(&format!("/v1/namespaces/{namespace_id}/ignore-rules/{rule_id}"))).await;
     assert_eq!(status, 404);
+}
+
+#[tokio::test]
+async fn ignore_rules_can_be_exported_and_imported_over_the_api() {
+    let (namespace_id, sync_core, _provider, _root) = build_sync_core().await;
+    sync_core.add_ignore_rule(nexofs_sync_core::RuleTier::Account, "node_modules/").await.unwrap();
+
+    let mut namespaces = HashMap::new();
+    namespaces.insert(namespace_id, sync_core.clone());
+    let state = AppState::new(namespaces, Vec::new(), Vec::new(), Arc::new(ProviderApiGovernor::new()), Arc::new(EventBus::new()), 1024, std::env::temp_dir());
+    let socket_path = serve_and_get_socket(state).await;
+
+    let (status, body) = http_request(&socket_path, &get(&format!("/v1/namespaces/{namespace_id}/ignore-rules/export"))).await;
+    assert_eq!(status, 200, "corpo: {body}");
+    let exported: serde_json::Value = serde_json::from_str(&body).unwrap();
+    assert!(exported["content"].as_str().unwrap().lines().any(|line| line == "node_modules/"), "corpo: {body}");
+
+    let import = serde_json::json!({"content": "# projeto\nnode_modules/\n*.log\n"}).to_string();
+    let (status, body) = http_request(&socket_path, &post_json(&format!("/v1/namespaces/{namespace_id}/ignore-rules/import"), &import)).await;
+    assert_eq!(status, 200, "corpo: {body}");
+    assert!(body.contains("\"added\":1") && body.contains("\"skipped\":1"), "corpo: {body}");
+
+    let invalid = serde_json::json!({"content": "fotos/{2023,2024\n"}).to_string();
+    let (status, body) = http_request(&socket_path, &post_json(&format!("/v1/namespaces/{namespace_id}/ignore-rules/import"), &invalid)).await;
+    assert_eq!(status, 400, "corpo: {body}");
+    assert!(body.contains("INVALID_PATTERN") && body.contains("fotos/{2023,2024"), "corpo: {body}");
+    assert_eq!(sync_core.list_ignore_rules().await.unwrap().len(), 2);
 }
