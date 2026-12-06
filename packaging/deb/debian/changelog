@@ -1,3 +1,23 @@
+nexofs (0.1.4-1) unstable; urgency=medium
+
+  * A sessão com a nuvem passa a ser renovada antes de vencer em todas as
+    chamadas. Antes, só o envio de arquivos a renovava: cerca de 1h depois
+    de o serviço iniciar, pastas ainda não abertas apareciam vazias,
+    arquivos não abriam e "Atualizar" falhava com "o provedor limitou
+    temporariamente novas operações" até o serviço ser reiniciado.
+  * "Atualizar" diz que o login da conta foi recusado quando é esse o caso,
+    em vez de culpar um limite de operações do provedor.
+  * OneDrive: o refresh token novo que a Microsoft entrega a cada renovação
+    passa a ser gravado no keyring. Antes ficava gravado o do último login,
+    que vence em 90 dias, e a conta pedia login de novo no primeiro início
+    do serviço depois disso.
+  * Iniciar sem internet não marca mais as contas como "Requer login": elas
+    aparecem como "Aguardando conexão" e montam sozinhas quando a conexão
+    volta. A unidade do systemd esperava a rede com network-online.target,
+    que não existe no serviço de usuário e por isso nunca esperou nada.
+
+ -- NexoFS <noreply@nexofs.dev>  Sun, 06 Dec 2026 12:00:00 -0300
+
 nexofs (0.1.3-1) unstable; urgency=medium
 
   * Google Drive: arquivos com o mesmo nome na mesma pasta aparecem

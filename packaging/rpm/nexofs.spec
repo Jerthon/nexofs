@@ -1,5 +1,5 @@
 Name:           nexofs
-Version:        0.1.3
+Version:        0.1.4
 Release:        1%{?dist}
 Summary:        Sistema de arquivos multi-nuvem (FUSE)
 
@@ -83,6 +83,22 @@ install -Dm644 desktop/src-tauri/icons/icon.png %{buildroot}%{_datadir}/icons/hi
 %systemd_user_postun_with_restart nexofsd.service
 
 %changelog
+* Sun Dec 06 2026 NexoFS <noreply@nexofs.dev> - 0.1.4-1
+- A sessão com a nuvem passa a ser renovada antes de vencer em todas as
+  chamadas. Antes, só o envio de arquivos a renovava: cerca de 1h depois
+  de o serviço iniciar, pastas ainda não abertas apareciam vazias,
+  arquivos não abriam e "Atualizar" falhava com "o provedor limitou
+  temporariamente novas operações" até o serviço ser reiniciado.
+- "Atualizar" diz que o login da conta foi recusado quando é esse o caso,
+  em vez de culpar um limite de operações do provedor.
+- OneDrive: o refresh token novo que a Microsoft entrega a cada renovação
+  passa a ser gravado no keyring. Antes ficava gravado o do último login,
+  que vence em 90 dias, e a conta pedia login de novo no primeiro início
+  do serviço depois disso.
+- Iniciar sem internet não marca mais as contas como "Requer login": elas
+  aparecem como "Aguardando conexão" e montam sozinhas quando a conexão
+  volta. A unidade do systemd esperava a rede com network-online.target,
+  que não existe no serviço de usuário e por isso nunca esperou nada.
 * Fri Dec 04 2026 NexoFS <noreply@nexofs.dev> - 0.1.3-1
 - Google Drive: arquivos com o mesmo nome na mesma pasta aparecem
   numerados ("Ata (2).pdf") em vez de gerar conflitos falsos, e os
