@@ -81,12 +81,12 @@ pub struct AppState {
     pub account_control_tx: Option<mpsc::Sender<AccountControlRequest>>,
     /// FR-REF-003: cliques repetidos no mesmo namespace compartilham a
     /// mesma execução de `refresh_changes` em vez de disparar N chamadas.
-    pub refresh_dedup: Arc<Deduplicator<NamespaceId, bool>>,
+    pub refresh_dedup: Arc<Deduplicator<NamespaceId, Result<(), Arc<nexofs_sync_core::SyncError>>>>,
     /// T3-04, quarto gatilho de estabilização ("comando manual") — instância
     /// própria, separada de `refresh_dedup`: são ações distintas (uma puxa
     /// mudanças remotas, a outra empurra escritas locais pendentes) e não
     /// podem compartilhar a mesma deduplicação por chave `namespace_id`.
-    pub sync_now_dedup: Arc<Deduplicator<NamespaceId, bool>>,
+    pub sync_now_dedup: Arc<Deduplicator<NamespaceId, Result<(), Arc<nexofs_sync_core::SyncError>>>>,
     /// Compartilhado entre todas as contas — SPEC §7.2, mesmo `Governor`
     /// usado pelos `SyncCore`s passados em `namespaces`.
     pub governor: Arc<nexofs_api_governor::ProviderApiGovernor>,
@@ -181,6 +181,23 @@ impl AppState {
         if let Some(summary) = mounted.namespace_summaries.iter_mut().find(|n| n.namespace_id == namespace_id) {
             summary.mount_state = "UNMOUNTED".to_string();
         }
+    }
+
+    /// Uma conta que não montou ao iniciar o serviço por falta de conexão
+    /// passa a mostrar por que continua sem montar (ex.: `AUTH_REQUIRED`
+    /// quando o provedor, já alcançável, recusou o login). Devolve os
+    /// namespaces alterados, para avisar a interface.
+    pub async fn set_mount_state(&self, account_id: AccountId, mount_state: &str) -> Vec<NamespaceId> {
+        let mut mounted = self.mounted.write().await;
+        mounted
+            .namespace_summaries
+            .iter_mut()
+            .filter(|n| n.account_id == account_id)
+            .map(|summary| {
+                summary.mount_state = mount_state.to_string();
+                summary.namespace_id
+            })
+            .collect()
     }
 
     /// T5-desktop ("excluir conta"): some de vez das três listas — ao

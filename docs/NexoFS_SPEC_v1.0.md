@@ -166,8 +166,6 @@ Propriedades mínimas:
 ```ini
 [Unit]
 Description=NexoFS user daemon
-After=network-online.target
-Wants=network-online.target
 
 [Service]
 Type=notify
@@ -182,6 +180,8 @@ WantedBy=default.target
 ```
 
 A unidade final DEVE ser validada contra requisitos reais de FUSE, keyring e diretórios XDG antes da aplicação de hardening adicional.
+
+Sem `After=`/`Wants=network-online.target`: esse alvo só existe no systemd do sistema, não no gerenciador de usuário, e numa unidade `--user` nunca espera a rede. O próprio daemon trata a falta de rede ao iniciar: a conta fica `WAITING_NETWORK` ("Aguardando conexão") e monta sozinha quando o provedor volta a responder, sem ser confundida com login recusado (`AUTH_REQUIRED`).
 
 ---
 

@@ -97,6 +97,8 @@ Abra "NexoFS" no menu de aplicativos, clique em **+ Adicionar conta**, escolha o
 
 Se o login de uma conta expirar ou for revogado, o serviço continua no ar e a conta aparece como **Requer login**: use **Entrar novamente** no menu dela e faça login com a mesma conta. A conta volta a montar no mesmo lugar.
 
+Se o serviço iniciar sem internet (ou com o provedor fora do ar), a conta aparece como **Aguardando conexão** e monta sozinha quando a conexão voltar — o serviço tenta de novo a cada 15 segundos. **Tentar agora**, no menu da conta, não espera a próxima tentativa.
+
 No OneDrive, as pastas de grupos e sites adicionadas com **Adicionar atalho a Meus arquivos** aparecem como pastas comuns. O OneDrive não avisa mudanças feitas lá dentro, então o NexoFS relê uma pasta dessas quando você a abre e a última leitura tem mais de 5 minutos. Algumas operações se comportam de forma diferente:
 
 - Apagar arquivos dentro do atalho apaga para todo o grupo, como no OneDrive web. Eles vão para a lixeira do site no SharePoint.

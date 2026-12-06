@@ -1,5 +1,5 @@
 use nexofs_metadata_store::StoreError;
-use nexofs_provider_api::ProviderError;
+use nexofs_provider_api::{ProviderError, ProviderErrorKind};
 
 #[derive(Debug, thiserror::Error)]
 pub enum SyncError {
@@ -31,4 +31,11 @@ pub enum SyncError {
     NotDownloadable,
     #[error("erro de I/O: {0}")]
     Io(#[from] std::io::Error),
+}
+
+impl SyncError {
+    /// O provedor recusou a sessão e a renovação automática não a recuperou.
+    pub fn is_authentication_required(&self) -> bool {
+        matches!(self, SyncError::Provider(err) if err.kind == ProviderErrorKind::AuthenticationRequired)
+    }
 }

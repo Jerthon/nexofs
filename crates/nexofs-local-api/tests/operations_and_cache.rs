@@ -226,6 +226,49 @@ async fn add_account_round_trips_through_the_channel_and_becomes_visible() {
     assert!(body.contains(&namespace_id.to_string()), "a conta adicionada em runtime deve aparecer em GET /v1/namespaces sem reiniciar: {body}");
 }
 
+/// Conta que não montou ao iniciar por falta de conexão: quando o provedor
+/// volta a responder e recusa o login, a interface precisa trocar
+/// "Aguardando conexão" por "Entrar novamente" sem a conta ter montado.
+#[tokio::test]
+async fn an_account_waiting_for_the_network_shows_when_its_login_was_refused() {
+    let waiting = NamespaceSummary {
+        namespace_id: NamespaceId::new(),
+        account_id: AccountId::new(),
+        display_name: "Sem rede no boot".to_string(),
+        mount_path: "/home/user/NexoFS/SemRede".to_string(),
+        mount_state: "WAITING_NETWORK".to_string(),
+    };
+    let other = NamespaceSummary {
+        namespace_id: NamespaceId::new(),
+        account_id: AccountId::new(),
+        display_name: "Outra conta".to_string(),
+        mount_path: "/home/user/NexoFS/Outra".to_string(),
+        mount_state: "MOUNTED".to_string(),
+    };
+    let state = AppState::new(
+        HashMap::new(),
+        Vec::new(),
+        vec![waiting.clone(), other.clone()],
+        Arc::new(ProviderApiGovernor::new()),
+        Arc::new(EventBus::new()),
+        1024,
+        std::env::temp_dir(),
+    );
+
+    let changed = state.set_mount_state(waiting.account_id, "AUTH_REQUIRED").await;
+    assert_eq!(changed, vec![waiting.namespace_id], "a interface é avisada pelo namespace da conta");
+
+    let socket_path = serve_and_get_socket(state).await;
+    let (status, body) = http_request(&socket_path, &get("/v1/namespaces")).await;
+    assert_eq!(status, 200);
+    let body: serde_json::Value = serde_json::from_str(&body).unwrap();
+    let state_of = |namespace_id: NamespaceId| {
+        body["namespaces"].as_array().unwrap().iter().find(|ns| ns["namespace_id"] == namespace_id.to_string()).unwrap()["mount_state"].clone()
+    };
+    assert_eq!(state_of(waiting.namespace_id), "AUTH_REQUIRED");
+    assert_eq!(state_of(other.namespace_id), "MOUNTED", "só a conta pedida muda de estado");
+}
+
 #[tokio::test]
 async fn a_waiting_network_operation_can_be_listed_and_retried_over_the_api() {
     let (namespace_id, sync_core, provider, root) = build_sync_core().await;

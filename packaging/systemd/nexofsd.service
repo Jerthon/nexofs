@@ -1,7 +1,10 @@
 [Unit]
 Description=NexoFS user daemon
-After=network-online.target
-Wants=network-online.target
+# Sem After=/Wants=network-online.target: esse alvo é do systemd do sistema
+# e não existe no gerenciador de usuário ("Unit network-online.target could
+# not be found"), então nunca esperou a rede. Quem espera é o próprio
+# nexofsd: uma conta que não alcança o provedor ao iniciar aparece como
+# "Aguardando conexão" e monta sozinha quando a conexão volta.
 
 [Service]
 Type=notify

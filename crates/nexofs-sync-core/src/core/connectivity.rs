@@ -25,6 +25,9 @@ impl SyncCore {
         let result = self.governor.execute(scope, priority, call).await;
         self.observe_connectivity(&result).await;
         self.observe_provider_access(&result);
+        if matches!(&result, Err(err) if err.kind == ProviderErrorKind::AuthenticationRequired) {
+            self.expire_access_token().await;
+        }
         result
     }
 

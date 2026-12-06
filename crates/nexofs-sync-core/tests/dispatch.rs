@@ -561,7 +561,7 @@ async fn build_core_with_fault_injector() -> (Arc<SyncCore>, nexofs_domain::Item
     };
     let core = Arc::new(
         SyncCore::new(store.clone(), provider.clone() as Arc<dyn CloudProvider>, governor, cache, overlay, account_ctx(), ctx)
-            .with_refresh_token(SecretToken::new("fake-refresh-token")),
+            .with_refresh_token(SecretToken::new("fake-refresh-token"), i64::MAX),
     );
     let root = core.bootstrap_root().await.unwrap();
     (core, root, provider, store)

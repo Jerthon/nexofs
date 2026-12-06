@@ -16,6 +16,8 @@ pub use ignore::IgnoreImport;
 mod journal;
 pub use journal::{OperationsFilter, OperationsPage};
 mod pin;
+mod session;
+pub use session::RefreshTokenStore;
 mod storm;
 mod write;
 pub use write::Renamed;
@@ -31,7 +33,7 @@ use nexofs_domain::{AccountId, ItemId, NamespaceId, ProviderId, RemoteItemId};
 use nexofs_metadata_store::MetadataStore;
 use nexofs_provider_api::{
     ChangeCursor, CloudProvider, CreateCursorRequest, DownloadRequest, ItemKind,
-    ListChangesRequest, ListChildrenRequest, RemoteChange, RemoteItem, SecretToken, ThumbnailRequest,
+    ListChangesRequest, ListChildrenRequest, RemoteChange, RemoteItem, ThumbnailRequest,
 };
 use rusqlite::{params, OptionalExtension};
 use std::collections::HashMap;
@@ -109,23 +111,8 @@ pub struct SyncCore {
     ignore_engine_cache: tokio::sync::RwLock<Option<Arc<nexofs_ignore::IgnoreEngine>>>,
     account_ctx: RwLock<nexofs_provider_api::ProviderAccountContext>,
     // T7-03: o access token embutido em `account_ctx` expira (~1h nos
-    // provedores reais) e nada mais o renovava depois do mount inicial —
-    // toda chamada ao provedor passava a falhar com `AuthenticationRequired`
-    // pelo resto da vida do processo, empilhando o journal inteiro em
-    // `WaitingRetry`/`FailedPermanent` até um restart manual do daemon.
-    // Guardado aqui (não só em `nexofsd::bootstrap`) para que
-    // `dispatch::handle_provider_error` possa renovar a sessão sozinho
-    // quando encontra esse erro. `None` para quem constrói via `new()` sem
-    // chamar `with_refresh_token` (todo teste com `FakeProvider`, cujo
-    // access token nunca expira) — nesse caso a renovação simplesmente
-    // falha e a operação segue o caminho de falha permanente de antes.
-    // `token_refresh_lock` serializa tentativas concorrentes — sem isso,
-    // uma rajada de operações vencidas ao mesmo tempo (ex.: depois de o
-    // sistema ficar suspenso por horas) dispararia um refresh HTTP por
-    // operação, o que já observamos derrubar o próprio endpoint de token
-    // com "Too Many Pending Requests".
-    refresh_token: RwLock<Option<SecretToken>>,
-    token_refresh_lock: tokio::sync::Mutex<()>,
+    // provedores reais); ver `session.rs`.
+    token_session: tokio::sync::Mutex<session::TokenSession>,
     ctx: SyncCoreContext,
     root_item_id: OnceCell<ItemId>,
     loading_locks: PerKeyLock<ItemId>,
@@ -188,8 +175,7 @@ impl SyncCore {
             overlay,
             ignore_engine_cache: tokio::sync::RwLock::new(None),
             account_ctx: RwLock::new(account_ctx),
-            refresh_token: RwLock::new(None),
-            token_refresh_lock: tokio::sync::Mutex::new(()),
+            token_session: tokio::sync::Mutex::new(session::TokenSession::without_refresh_token()),
             ctx,
             root_item_id: OnceCell::new(),
             loading_locks: PerKeyLock::new(),
@@ -212,15 +198,6 @@ impl SyncCore {
     /// antigo, se algum, perderiam eventos publicados após a troca).
     pub fn with_event_bus(mut self, event_bus: Arc<crate::events::EventBus>) -> Self {
         self.event_bus = event_bus;
-        self
-    }
-
-    /// T7-03: habilita a renovação automática do access token expirado —
-    /// `nexofsd` chama isto com o mesmo refresh token que carregou do
-    /// keyring em `bootstrap::try_refresh_session`. Sem isto,
-    /// `dispatch::try_refresh_access_token` não tem como renovar nada.
-    pub fn with_refresh_token(mut self, refresh_token: SecretToken) -> Self {
-        *self.refresh_token.get_mut() = Some(refresh_token);
         self
     }
 
@@ -383,7 +360,7 @@ impl SyncCore {
         let mut listed_remote_ids = std::collections::HashSet::new();
         let mut pending_remote_ids: Option<std::collections::HashSet<String>> = None;
         loop {
-            let account = self.account_ctx.read().await.clone();
+            let account = self.current_account().await;
             let namespace_remote_id = self.ctx.namespace_remote_id.clone();
             let parent_remote_item_id = parent.remote_item_id.clone().map(RemoteItemId::from);
             let request_page_token = page_token.clone();
@@ -643,7 +620,7 @@ impl SyncCore {
         let Some(remote_item_id) = item.remote_item_id else {
             return Ok(None);
         };
-        let account = self.account_ctx.read().await.clone();
+        let account = self.current_account().await;
         let namespace_remote_id = self.ctx.namespace_remote_id.clone();
         let provider = self.provider.clone();
         let class = OperationClass::Thumbnail;
@@ -719,7 +696,7 @@ impl SyncCore {
         self.refuse_if_hydration_too_large_for_emergency(item.size_bytes)?;
 
         let priority = priority_class.default_priority();
-        let account = self.account_ctx.read().await.clone();
+        let account = self.current_account().await;
         let namespace_remote_id = self.ctx.namespace_remote_id.clone();
         let provider = self.provider.clone();
         let cache = self.cache.clone();
@@ -1056,7 +1033,7 @@ impl SyncCore {
     }
 
     async fn request_change_cursor(&self, latest_only: bool) -> Result<ChangeCursor, SyncError> {
-        let account = self.account_ctx.read().await.clone();
+        let account = self.current_account().await;
         let namespace_remote_id = self.ctx.namespace_remote_id.clone();
         let provider = self.provider.clone();
         let priority = OperationClass::ChangeTracking.default_priority();
@@ -1112,7 +1089,7 @@ impl SyncCore {
     async fn apply_changes_from(&self, mut cursor: ChangeCursor) -> Result<(), SyncError> {
         let priority = OperationClass::ChangeTracking.default_priority();
         loop {
-            let account = self.account_ctx.read().await.clone();
+            let account = self.current_account().await;
             let namespace_remote_id = self.ctx.namespace_remote_id.clone();
             let provider = self.provider.clone();
             let request_cursor = cursor.clone();

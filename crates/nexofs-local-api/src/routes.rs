@@ -13,6 +13,7 @@ use nexofs_domain::{AccountId, NamespaceId, OperationId};
 use serde::Serialize;
 use serde_json::{json, Value};
 use std::convert::Infallible;
+use std::sync::Arc;
 use tokio_stream::StreamExt;
 
 #[derive(Serialize)]
@@ -59,19 +60,31 @@ async fn post_refresh(
         );
     };
 
-    let success = state
+    let result = state
         .refresh_dedup
-        .run(namespace_id, move || async move { sync_core.refresh_changes().await.is_ok() })
+        .run(namespace_id, move || async move { sync_core.refresh_changes().await.map_err(Arc::new) })
         .await;
 
-    if success {
-        (StatusCode::OK, Json(json!({"status": "ok"})))
-    } else {
-        (
-            StatusCode::BAD_GATEWAY,
-            Json(json!({"error": {"code": "RATE_LIMITED", "message": "O provedor limitou temporariamente novas operações ou a chamada falhou. Alterações locais estão seguras."}})),
-        )
+    match result {
+        Ok(()) => (StatusCode::OK, Json(json!({"status": "ok"}))),
+        Err(err) => provider_failure_response(&err),
     }
+}
+
+/// Sessão recusada se resolve de outro jeito que limite de taxa: chamar um
+/// token expirado de "limitou temporariamente" deixava a pessoa esperando
+/// algo que não ia passar sozinho.
+fn provider_failure_response(err: &nexofs_sync_core::SyncError) -> (StatusCode, Json<Value>) {
+    if err.is_authentication_required() {
+        return (
+            StatusCode::UNAUTHORIZED,
+            Json(json!({"error": {"code": "AUTH_REQUIRED", "message": "O provedor recusou o login desta conta e não foi possível renová-lo. Reinicie o serviço na aba Serviço; se o login tiver sido revogado, a conta passa a oferecer \"Entrar novamente\". Alterações locais estão seguras."}})),
+        );
+    }
+    (
+        StatusCode::BAD_GATEWAY,
+        Json(json!({"error": {"code": "RATE_LIMITED", "message": "O provedor limitou temporariamente novas operações ou a chamada falhou. Alterações locais estão seguras."}})),
+    )
 }
 
 /// `POST /v1/namespaces/{id}/sync-now` (T3-04/SPEC §16.2, quarto gatilho de
@@ -98,23 +111,17 @@ async fn post_sync_now(
         );
     };
 
-    let success = state
+    let result = state
         .sync_now_dedup
         .run(namespace_id, move || async move {
-            if sync_core.stabilize_all_dirty_items().await.is_err() {
-                return false;
-            }
-            sync_core.dispatch_pending_operations().await.is_ok()
+            sync_core.stabilize_all_dirty_items().await.map_err(Arc::new)?;
+            sync_core.dispatch_pending_operations().await.map_err(Arc::new)
         })
         .await;
 
-    if success {
-        (StatusCode::OK, Json(json!({"status": "ok"})))
-    } else {
-        (
-            StatusCode::BAD_GATEWAY,
-            Json(json!({"error": {"code": "RATE_LIMITED", "message": "O provedor limitou temporariamente novas operações ou a chamada falhou. Alterações locais estão seguras."}})),
-        )
+    match result {
+        Ok(()) => (StatusCode::OK, Json(json!({"status": "ok"}))),
+        Err(err) => provider_failure_response(&err),
     }
 }
 

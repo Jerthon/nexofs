@@ -97,17 +97,19 @@ pub async fn list_all_accounts(store: &MetadataStore) -> anyhow::Result<Vec<Stor
 }
 
 /// Tenta retomar a sessão de uma conta específica via keyring. `Ok(None)`
-/// quando não há refresh token guardado; erro quando há token mas ele foi
-/// recusado (revogado/expirado) — em ambos os casos, quem chama decide se
-/// isso deve virar um login interativo ou apenas pular esta conta (para não
-/// bloquear as demais contas já montadas, FR-ACC-003/004).
+/// quando não há refresh token guardado ou o provedor o recusou (revogado/
+/// expirado): a conta precisa de login de novo. Erro quando o provedor não
+/// respondeu (sem rede, fora do ar): nada indica que o token deixou de
+/// valer, então isso nunca pode virar "precisa de login". Em todos os casos
+/// quem chama decide o que fazer só com esta conta, sem bloquear as demais
+/// (FR-ACC-003/004).
 pub async fn try_refresh_session(
     provider: &dyn CloudProvider,
-    account_id: &str,
+    account_id: AccountId,
 ) -> anyhow::Result<Option<AuthenticatedAccount>> {
     let refresh_token = tokio::task::spawn_blocking({
-        let account_id = account_id.to_string();
-        move || nexofs_auth::load_refresh_token(KEYRING_SERVICE, &account_id)
+        let account_key = account_id.to_string();
+        move || nexofs_auth::load_refresh_token(KEYRING_SERVICE, &account_key)
     })
     .await??;
 
@@ -117,11 +119,19 @@ pub async fn try_refresh_session(
 
     match provider.refresh_via_refresh_token(&refresh_token).await {
         Ok(authenticated) => {
-            tracing::info!(account_id, provider = %provider.descriptor().id, "sessão retomada via refresh token — sem login interativo");
+            tracing::info!(%account_id, provider = %provider.descriptor().id, "sessão retomada via refresh token — sem login interativo");
+            // Mesmo motivo de `SyncCore::with_refresh_token_store`: o token
+            // usado aqui foi trocado por outro e só vale até o fim do prazo.
+            if authenticated.refresh_token.expose() != refresh_token.expose() {
+                if let Err(err) = store_refresh_token(account_id, authenticated.refresh_token.clone()).await {
+                    tracing::warn!(%account_id, %err, "refresh token novo não foi gravado no keyring — o próximo início do serviço usa o anterior");
+                }
+            }
             Ok(Some(authenticated))
         }
+        Err(err) if err.is_transient() => Err(err.into()),
         Err(err) => {
-            tracing::warn!(account_id, %err, "refresh token inválido ou expirado para esta conta");
+            tracing::warn!(%account_id, %err, "refresh token inválido ou expirado para esta conta");
             Ok(None)
         }
     }
@@ -230,6 +240,14 @@ pub async fn store_refresh_token(account_id: AccountId, refresh_token: SecretTok
     tokio::task::spawn_blocking(move || nexofs_auth::store_refresh_token(KEYRING_SERVICE, &account_id_s, &refresh_token))
         .await??;
     Ok(())
+}
+
+/// Para `SyncCore::with_refresh_token_store`: o refresh token que a
+/// renovação em tempo de execução recebe vai para a mesma entrada do
+/// keyring que `try_refresh_session` lê no próximo início do serviço.
+pub fn refresh_token_store_for(account_id: AccountId) -> nexofs_sync_core::RefreshTokenStore {
+    let account_key = account_id.to_string();
+    Arc::new(move |refresh_token| nexofs_auth::store_refresh_token(KEYRING_SERVICE, &account_key, refresh_token).map_err(Into::into))
 }
 
 pub async fn mount_paths_of(store: &MetadataStore, account_id: AccountId) -> anyhow::Result<Vec<PathBuf>> {

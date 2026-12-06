@@ -28,7 +28,7 @@ impl SyncCore {
     /// `LocalDeletedRemoteModified`). `NotFound` conta como sucesso (mesmo
     /// objetivo já alcançado por outro caminho).
     pub(crate) async fn delete_remote_item_now(&self, remote_item_id: String, base_remote_version: Option<String>) -> Result<(), SyncError> {
-        let account = self.account_ctx.read().await.clone();
+        let account = self.current_account().await;
         let namespace_remote_id = self.ctx.namespace_remote_id.clone();
         let provider = self.provider.clone();
         let priority = OperationClass::RemoteMutation.default_priority();
@@ -58,7 +58,7 @@ impl SyncCore {
     /// o que existe agora, não com a versão base obsoleta que causou o
     /// conflito). `None` quando o item já não existe mais no remoto.
     pub(crate) async fn fetch_current_remote_item(&self, remote_item_id: String) -> Result<Option<RemoteItem>, SyncError> {
-        let account = self.account_ctx.read().await.clone();
+        let account = self.current_account().await;
         let namespace_remote_id = self.ctx.namespace_remote_id.clone();
         let provider = self.provider.clone();
         let priority = OperationClass::InteractiveMetadata.default_priority();
@@ -212,7 +212,7 @@ impl SyncCore {
             .map_err(|e| nexofs_provider_api::ProviderError::new(ProviderErrorKind::Network, e.to_string()))?
             .len();
 
-        let account = self.account_ctx.read().await.clone();
+        let account = self.current_account().await;
         let provider = self.provider.clone();
         let namespace_remote_id = self.ctx.namespace_remote_id.clone();
         let name = item.name.clone();
@@ -296,7 +296,7 @@ impl SyncCore {
         };
 
         self.mark_operation_running(op.operation_id).await?;
-        let account = self.account_ctx.read().await.clone();
+        let account = self.current_account().await;
         let namespace_remote_id = self.ctx.namespace_remote_id.clone();
         let provider = self.provider.clone();
         let name = item.name.clone();
@@ -346,7 +346,7 @@ impl SyncCore {
         };
 
         self.mark_operation_running(op.operation_id).await?;
-        let account = self.account_ctx.read().await.clone();
+        let account = self.current_account().await;
         let namespace_remote_id = self.ctx.namespace_remote_id.clone();
         let provider = self.provider.clone();
         let new_name = Some(item.name.clone());
@@ -400,7 +400,7 @@ impl SyncCore {
         }
 
         self.mark_operation_running(op.operation_id).await?;
-        let account = self.account_ctx.read().await.clone();
+        let account = self.current_account().await;
         let namespace_remote_id = self.ctx.namespace_remote_id.clone();
         let provider = self.provider.clone();
         let base_remote_version = op.base_remote_version.clone();
@@ -509,9 +509,15 @@ impl SyncCore {
             ProviderErrorKind::Network | ProviderErrorKind::Timeout => {
                 self.mark_operation_waiting_network(operation_id, &err.message).await
             }
-            ProviderErrorKind::AuthenticationRequired => match self.try_refresh_access_token().await {
+            ProviderErrorKind::AuthenticationRequired => match self.renew_access_token_if_due().await {
                 Ok(()) => {
                     self.mark_operation_waiting_retry(operation_id, now_unix() + DEFAULT_RETRY_DELAY_SECS, &err.message)
+                        .await
+                }
+                // Sem rede para chegar ao endpoint de token, o refresh token
+                // pode muito bem ainda valer.
+                Err(refresh_err) if refresh_err.is_transient() => {
+                    self.mark_operation_waiting_retry(operation_id, now_unix() + DEFAULT_RETRY_DELAY_SECS, &refresh_err.message)
                         .await
                 }
                 Err(refresh_err) => {
@@ -533,33 +539,5 @@ impl SyncCore {
             }
             _ => self.mark_operation_failed_permanent(operation_id, &err.message).await,
         }
-    }
-
-    /// Renova `account_ctx.access_token` via `refresh_token` guardado —
-    /// chamado sob demanda quando uma chamada real ao provedor volta com
-    /// `AuthenticationRequired`, em vez de só na inicialização do daemon
-    /// (era isso que faltava: antes disso, o access token nunca era
-    /// renovado depois do mount inicial, então expirava silenciosamente
-    /// ~1h depois e todo o journal ficava preso). `token_refresh_lock`
-    /// serializa tentativas concorrentes desta mesma conta.
-    pub(crate) async fn try_refresh_access_token(&self) -> nexofs_provider_api::ProviderResult<()> {
-        let _guard = self.token_refresh_lock.lock().await;
-        let Some(current_refresh_token) = self.refresh_token.read().await.clone() else {
-            return Err(nexofs_provider_api::ProviderError::new(
-                ProviderErrorKind::AuthenticationRequired,
-                "nenhum refresh token disponível para renovar a sessão — reautentique com NEXOFS_ADD_ACCOUNT=1",
-            ));
-        };
-        let refreshed = self.provider.refresh_via_refresh_token(&current_refresh_token).await?;
-
-        {
-            let mut ctx = self.account_ctx.write().await;
-            ctx.access_token = refreshed.access_token;
-            ctx.tenant_id = refreshed.tenant_id;
-        }
-        *self.refresh_token.write().await = Some(refreshed.refresh_token);
-
-        tracing::info!(namespace_id = %self.ctx.namespace_id, "access token renovado em tempo de execução após expirar");
-        Ok(())
     }
 }

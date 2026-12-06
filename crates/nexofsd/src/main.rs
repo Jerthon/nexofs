@@ -8,7 +8,7 @@ use nexofs_overlay::LocalOnlyOverlay;
 use nexofs_domain::paths::NexoFsPaths;
 use nexofs_domain::{AccountId, NamespaceId};
 use nexofs_metadata_store::MetadataStore;
-use nexofs_provider_api::{CloudProvider, ProviderAccountContext};
+use nexofs_provider_api::{CloudProvider, ProviderAccountContext, ProviderError};
 use nexofs_sync_core::{SyncCore, SyncCoreContext};
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -32,6 +32,19 @@ impl std::fmt::Display for LoginRequired {
 }
 
 impl std::error::Error for LoginRequired {}
+
+/// Sem rede, ou com o provedor fora do ar, ao montar: passa sozinho, ao
+/// contrário de um login recusado. Tratar como login recusado deixava a
+/// conta em "Requer login" toda vez que o serviço subia antes da rede.
+fn is_transient_mount_failure(err: &anyhow::Error) -> bool {
+    err.downcast_ref::<ProviderError>().is_some_and(ProviderError::is_transient)
+}
+
+/// Contas que não montaram ao iniciar por falta de conexão: intervalo entre
+/// as tentativas de montar de novo. Sem rede a tentativa falha na hora (não
+/// há nem como resolver o nome do provedor), então tentar com frequência sai
+/// barato e a conta aparece logo depois que a conexão volta.
+const WAITING_NETWORK_RETRY_INTERVAL: std::time::Duration = std::time::Duration::from_secs(15);
 
 /// Mantém vivos os recursos de uma conta montada — dropar `session`
 /// desmonta o FUSE; abortar `maintenance` para a manutenção periódica.
@@ -111,7 +124,9 @@ async fn main() -> anyhow::Result<()> {
     // falha) não é remontada sozinha na inicialização — ela só volta a
     // aparecer, sem FUSE nenhum, para que a UI ofereça "remontar".
     let mut unmounted_accounts = Vec::new();
-    let mut login_required_accounts = Vec::new();
+    // Não montaram, mas continuam na interface com o estado que diz por quê.
+    let mut not_mounted_accounts = Vec::new();
+    let mut waiting_network = Vec::new();
     for account in accounts {
         let Some(provider) = providers.get(&account.provider_id) else {
             tracing::error!(conta = %account.display_name, provider = %account.provider_id, "provedor desconhecido para esta conta — pulando");
@@ -129,7 +144,12 @@ async fn main() -> anyhow::Result<()> {
             Ok(handle) => mounted.push(handle),
             Err(err) if err.is::<LoginRequired>() => {
                 tracing::warn!(conta = %account.display_name, "login necessário — a conta aparece na interface com \"Entrar novamente\"");
-                login_required_accounts.push((account, namespace));
+                not_mounted_accounts.push((account, namespace, "AUTH_REQUIRED"));
+            }
+            Err(err) if is_transient_mount_failure(&err) => {
+                tracing::warn!(conta = %account.display_name, %err, "provedor inalcançável — a conta monta sozinha quando a conexão voltar");
+                waiting_network.push(account.account_id);
+                not_mounted_accounts.push((account, namespace, "WAITING_NETWORK"));
             }
             Err(err) => tracing::error!(conta = %account.display_name, %err, "falha ao montar esta conta — as demais continuam"),
         }
@@ -179,14 +199,14 @@ async fn main() -> anyhow::Result<()> {
             display_name: account.display_name.clone(),
         });
     }
-    for (account, ns) in &login_required_accounts {
+    for (account, ns, mount_state) in &not_mounted_accounts {
         if let Some(ns) = ns {
             namespace_summaries.push(nexofs_local_api::NamespaceSummary {
                 namespace_id: ns.namespace_id,
                 account_id: account.account_id,
                 display_name: ns.display_name.clone(),
                 mount_path: ns.mount_path.to_string_lossy().to_string(),
-                mount_state: "AUTH_REQUIRED".to_string(),
+                mount_state: mount_state.to_string(),
             });
         }
         account_summaries.push(nexofs_local_api::AccountSummary {
@@ -242,6 +262,7 @@ async fn main() -> anyhow::Result<()> {
                 cache_max_bytes,
                 mounted.clone(),
                 state.clone(),
+                waiting_network,
             ));
 
             Some(tokio::spawn(async move {
@@ -357,6 +378,7 @@ async fn add_one_account(
         &authenticated.display_name,
         account_ctx,
         authenticated.refresh_token.clone(),
+        authenticated.access_token_expires_at_unix,
         mount_path_override,
         display_name_override,
     )
@@ -381,7 +403,8 @@ async fn add_one_account(
 
 /// Consome `AccountControlRequest` um de cada vez (mesmo motivo de
 /// `handle_add_account_requests`: nunca duas ações mexendo em `mounted` ao
-/// mesmo tempo sem coordenação).
+/// mesmo tempo sem coordenação). Pelo mesmo motivo é aqui, e não numa task
+/// à parte, que as contas de `waiting_network` tentam montar de novo.
 #[allow(clippy::too_many_arguments)]
 async fn handle_account_control_requests(
     mut requests: tokio::sync::mpsc::Receiver<nexofs_local_api::AccountControlRequest>,
@@ -393,26 +416,101 @@ async fn handle_account_control_requests(
     cache_max_bytes: u64,
     mounted: Arc<tokio::sync::Mutex<Vec<MountedAccount>>>,
     api_state: nexofs_local_api::AppState,
+    mut waiting_network: Vec<AccountId>,
 ) {
     use nexofs_local_api::AccountControlRequest;
 
-    while let Some(request) = requests.recv().await {
-        match request {
-            AccountControlRequest::Unmount { account_id, respond_to } => {
-                let result = unmount_one_account(&store, &mounted, &api_state, account_id).await;
-                let _ = respond_to.send(result.map_err(|err| err.to_string()));
+    let mut retry = tokio::time::interval_at(tokio::time::Instant::now() + WAITING_NETWORK_RETRY_INTERVAL, WAITING_NETWORK_RETRY_INTERVAL);
+    retry.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+
+    loop {
+        tokio::select! {
+            request = requests.recv() => {
+                let Some(request) = request else { break };
+                match request {
+                    AccountControlRequest::Unmount { account_id, respond_to } => {
+                        let result = unmount_one_account(&store, &mounted, &api_state, account_id).await;
+                        let _ = respond_to.send(result.map_err(|err| err.to_string()));
+                    }
+                    AccountControlRequest::Remount { account_id, respond_to } => {
+                        let result =
+                            remount_one_account(&store, &providers, &paths, governor.clone(), event_bus.clone(), cache_max_bytes, &mounted, &api_state, account_id).await;
+                        let result = match result {
+                            // "Tentar agora" na interface: mesmo desfecho da nova tentativa automática.
+                            Err(err) if waiting_network.contains(&account_id) => {
+                                if keeps_waiting_network(&api_state, &event_bus, &mounted, account_id, &err).await {
+                                    Err("o provedor continua inalcançável — a conta monta sozinha quando a conexão voltar".to_string())
+                                } else {
+                                    waiting_network.retain(|id| *id != account_id);
+                                    Err(err.to_string())
+                                }
+                            }
+                            result => {
+                                if result.is_ok() {
+                                    waiting_network.retain(|id| *id != account_id);
+                                }
+                                result.map_err(|err| err.to_string())
+                            }
+                        };
+                        let _ = respond_to.send(result);
+                    }
+                    AccountControlRequest::Delete { account_id, respond_to } => {
+                        let result = delete_one_account(&store, &paths, &mounted, &api_state, account_id).await;
+                        if result.is_ok() {
+                            waiting_network.retain(|id| *id != account_id);
+                        }
+                        let _ = respond_to.send(result.map_err(|err| err.to_string()));
+                    }
+                }
             }
-            AccountControlRequest::Remount { account_id, respond_to } => {
-                let result =
-                    remount_one_account(&store, &providers, &paths, governor.clone(), event_bus.clone(), cache_max_bytes, &mounted, &api_state, account_id).await;
-                let _ = respond_to.send(result.map_err(|err| err.to_string()));
-            }
-            AccountControlRequest::Delete { account_id, respond_to } => {
-                let result = delete_one_account(&store, &paths, &mounted, &api_state, account_id).await;
-                let _ = respond_to.send(result.map_err(|err| err.to_string()));
+            _ = retry.tick(), if !waiting_network.is_empty() => {
+                let mut still_waiting = Vec::new();
+                for account_id in std::mem::take(&mut waiting_network) {
+                    match remount_one_account(&store, &providers, &paths, governor.clone(), event_bus.clone(), cache_max_bytes, &mounted, &api_state, account_id).await {
+                        Ok(_) => tracing::info!(%account_id, "provedor alcançável de novo — conta montada"),
+                        Err(err) => {
+                            if keeps_waiting_network(&api_state, &event_bus, &mounted, account_id, &err).await {
+                                still_waiting.push(account_id);
+                            }
+                        }
+                    }
+                }
+                waiting_network = still_waiting;
             }
         }
     }
+}
+
+/// Uma conta à espera da rede que falhou ao montar de novo: `true` se a
+/// falha ainda é de rede e ela continua esperando. Senão sai da espera —
+/// login recusado vira "Requer login", o resto "Desmontada" — e a interface
+/// relê as contas.
+async fn keeps_waiting_network(
+    api_state: &nexofs_local_api::AppState,
+    event_bus: &nexofs_sync_core::EventBus,
+    mounted: &tokio::sync::Mutex<Vec<MountedAccount>>,
+    account_id: AccountId,
+    err: &anyhow::Error,
+) -> bool {
+    if is_transient_mount_failure(err) {
+        tracing::debug!(%account_id, %err, "provedor ainda inalcançável");
+        return true;
+    }
+    let mount_state = if err.is::<LoginRequired>() {
+        tracing::warn!(%account_id, "login necessário — a conta aparece na interface com \"Entrar novamente\"");
+        "AUTH_REQUIRED"
+    } else if mounted.lock().await.iter().any(|a| a.account_id == account_id) {
+        // Montada por outro caminho enquanto esperava (ex.: login refeito pela interface).
+        return false;
+    } else {
+        tracing::error!(%account_id, %err, "falha ao montar a conta depois que a conexão voltou — a interface oferece \"Remontar\"");
+        "UNMOUNTED"
+    };
+    // É este o aviso que a interface escuta para reler as contas.
+    for namespace_id in api_state.set_mount_state(account_id, mount_state).await {
+        event_bus.publish(nexofs_sync_core::SyncEvent::NamespaceUnmounted { namespace_id });
+    }
+    false
 }
 
 /// Desmonta o FUSE desta conta (se estiver montada) e grava `UNMOUNTED` —
@@ -496,6 +594,9 @@ async fn delete_one_account(
         drop(guard);
         account.maintenance.abort();
         drop(account.session);
+        // Antes de apagar o refresh token do keyring: uma renovação ainda
+        // em curso o gravaria de volta depois da exclusão.
+        account.sync_core.forget_refresh_token().await;
     } else {
         drop(guard);
     }
@@ -525,7 +626,7 @@ async fn mount_account(
     account_id: AccountId,
     display_name: &str,
 ) -> anyhow::Result<MountedAccount> {
-    let authenticated = bootstrap::try_refresh_session(provider.as_ref(), &account_id.to_string())
+    let authenticated = bootstrap::try_refresh_session(provider.as_ref(), account_id)
         .await?
         .ok_or(LoginRequired)?;
 
@@ -547,6 +648,7 @@ async fn mount_account(
         display_name,
         account_ctx,
         authenticated.refresh_token.clone(),
+        authenticated.access_token_expires_at_unix,
         None,
         None,
     )
@@ -573,6 +675,7 @@ async fn mount_account_with_context(
     display_name: &str,
     account_ctx: ProviderAccountContext,
     refresh_token: nexofs_provider_api::SecretToken,
+    access_token_expires_at_unix: i64,
     mount_path_override: Option<std::path::PathBuf>,
     namespace_name_override: Option<String>,
 ) -> anyhow::Result<MountedAccount> {
@@ -616,7 +719,8 @@ async fn mount_account_with_context(
             },
         )
         .with_event_bus(event_bus)
-        .with_refresh_token(refresh_token),
+        .with_refresh_token(refresh_token, access_token_expires_at_unix)
+        .with_refresh_token_store(bootstrap::refresh_token_store_for(account_id)),
     );
 
     let root_item_id = sync_core.bootstrap_root().await?;
@@ -748,5 +852,106 @@ async fn wait_for_shutdown_signal() {
     tokio::select! {
         _ = tokio::signal::ctrl_c() => {}
         _ = sigterm.recv() => {}
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use nexofs_provider_api::ProviderErrorKind;
+
+    /// Do jeito que `try_refresh_session` devolve um erro do provedor.
+    fn provider_failure(kind: ProviderErrorKind) -> anyhow::Error {
+        ProviderError::new(kind, "falha simulada").into()
+    }
+
+    #[test]
+    fn an_unreachable_provider_makes_the_account_wait_for_the_network() {
+        assert!(is_transient_mount_failure(&provider_failure(ProviderErrorKind::Network)));
+        assert!(is_transient_mount_failure(&provider_failure(ProviderErrorKind::Timeout)));
+        assert!(is_transient_mount_failure(&provider_failure(ProviderErrorKind::TemporarilyUnavailable { retry_after: None })));
+    }
+
+    #[test]
+    fn a_refused_login_or_a_local_failure_does_not_wait_for_the_network() {
+        assert!(!is_transient_mount_failure(&provider_failure(ProviderErrorKind::Permanent)), "invalid_grant: o provedor recusou o refresh token");
+        assert!(!is_transient_mount_failure(&anyhow::Error::from(LoginRequired)));
+        assert!(!is_transient_mount_failure(&anyhow::anyhow!("ponto de montagem ocupado")));
+    }
+
+    struct WaitingAccount {
+        account_id: AccountId,
+        namespace_id: NamespaceId,
+        api_state: nexofs_local_api::AppState,
+        events: tokio::sync::broadcast::Receiver<nexofs_sync_core::SyncEvent>,
+        mounted: tokio::sync::Mutex<Vec<MountedAccount>>,
+    }
+
+    impl WaitingAccount {
+        fn new() -> Self {
+            let (account_id, namespace_id) = (AccountId::new(), NamespaceId::new());
+            let summary = nexofs_local_api::NamespaceSummary {
+                namespace_id,
+                account_id,
+                display_name: "Conta".to_string(),
+                mount_path: "/tmp/conta".to_string(),
+                mount_state: "WAITING_NETWORK".to_string(),
+            };
+            let event_bus = Arc::new(nexofs_sync_core::EventBus::new());
+            let events = event_bus.subscribe();
+            let api_state = nexofs_local_api::AppState::new(
+                HashMap::new(),
+                Vec::new(),
+                vec![summary],
+                Arc::new(ProviderApiGovernor::new()),
+                event_bus,
+                1024,
+                std::env::temp_dir(),
+            );
+            Self { account_id, namespace_id, api_state, events, mounted: tokio::sync::Mutex::new(Vec::new()) }
+        }
+
+        async fn after_failure(&self, err: anyhow::Error) -> bool {
+            keeps_waiting_network(&self.api_state, &self.api_state.event_bus, &self.mounted, self.account_id, &err).await
+        }
+
+        async fn mount_state(&self) -> String {
+            let mounted = self.api_state.mounted.read().await;
+            mounted.namespace_summaries.iter().find(|n| n.namespace_id == self.namespace_id).unwrap().mount_state.clone()
+        }
+
+        fn interface_was_told_to_reload(&mut self) -> bool {
+            matches!(self.events.try_recv(), Ok(nexofs_sync_core::SyncEvent::NamespaceUnmounted { namespace_id }) if namespace_id == self.namespace_id)
+        }
+    }
+
+    #[tokio::test]
+    async fn an_account_keeps_waiting_while_the_provider_is_unreachable() {
+        let mut account = WaitingAccount::new();
+
+        assert!(account.after_failure(provider_failure(ProviderErrorKind::Network)).await);
+
+        assert_eq!(account.mount_state().await, "WAITING_NETWORK");
+        assert!(!account.interface_was_told_to_reload());
+    }
+
+    #[tokio::test]
+    async fn a_waiting_account_whose_login_is_refused_asks_for_login_again() {
+        let mut account = WaitingAccount::new();
+
+        assert!(!account.after_failure(LoginRequired.into()).await);
+
+        assert_eq!(account.mount_state().await, "AUTH_REQUIRED");
+        assert!(account.interface_was_told_to_reload());
+    }
+
+    #[tokio::test]
+    async fn a_waiting_account_that_fails_for_another_reason_offers_remount() {
+        let mut account = WaitingAccount::new();
+
+        assert!(!account.after_failure(anyhow::anyhow!("ponto de montagem ocupado")).await);
+
+        assert_eq!(account.mount_state().await, "UNMOUNTED");
+        assert!(account.interface_was_told_to_reload());
     }
 }

@@ -311,6 +311,7 @@ const MOUNT_STATE_LABELS: Record<string, string> = {
   UNMOUNTED: "Desmontada",
   MOUNTING: "Montando…",
   AUTH_REQUIRED: "Requer login",
+  WAITING_NETWORK: "Aguardando conexão",
 };
 
 interface KebabMenuItem {
@@ -461,8 +462,16 @@ function AccountsAndNamespaces({ onAccountAdded }: { onAccountAdded: () => void 
               const account = accounts.data?.accounts.find((a) => a.account_id === ns.account_id);
               const isMounted = ns.mount_state === "MOUNTED";
               const needsLogin = ns.mount_state === "AUTH_REQUIRED";
+              const waitingNetwork = ns.mount_state === "WAITING_NETWORK";
               const refused = isMounted && ns.provider_problem !== null;
-              const badge = refused || needsLogin ? "badge-op-failedpermanent" : isMounted ? "badge-mounted" : "badge-pin-online-only";
+              const badge =
+                refused || needsLogin
+                  ? "badge-op-failedpermanent"
+                  : isMounted
+                    ? "badge-mounted"
+                    : waitingNetwork
+                      ? "badge-op-waitingnetwork"
+                      : "badge-pin-online-only";
               return (
                 <Fragment key={ns.namespace_id}>
                   <tr>
@@ -490,7 +499,11 @@ function AccountsAndNamespaces({ onAccountAdded }: { onAccountAdded: () => void 
                                       label: "Entrar novamente",
                                       onClick: () => setReloginTarget({ providerId: account?.provider_id ?? CloudProviders[0].id, displayName: ns.display_name }),
                                     }
-                                  : { label: "Remontar", onClick: () => remountAction.run(ns.account_id), disabled: remountAction.pending },
+                                  : {
+                                      label: waitingNetwork ? "Tentar agora" : "Remontar",
+                                      onClick: () => remountAction.run(ns.account_id),
+                                      disabled: remountAction.pending,
+                                    },
                                 { label: "Excluir conta…", onClick: () => confirmDelete(ns.display_name, ns.account_id), disabled: deleteAction.pending, danger: true },
                               ]
                         }
@@ -503,6 +516,13 @@ function AccountsAndNamespaces({ onAccountAdded }: { onAccountAdded: () => void 
                         <p className="error">
                           O provedor está recusando o acesso a esta conta, então a pasta montada aparece vazia. Mensagem do provedor: {ns.provider_problem}
                         </p>
+                      </td>
+                    </tr>
+                  )}
+                  {waitingNetwork && (
+                    <tr>
+                      <td colSpan={5}>
+                        <p className="hint">O serviço iniciou sem conseguir falar com o provedor. A conta monta sozinha assim que a conexão voltar.</p>
                       </td>
                     </tr>
                   )}

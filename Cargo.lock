@@ -1759,6 +1759,7 @@ dependencies = [
 name = "nexofs-sync-core"
 version = "0.1.3"
 dependencies = [
+ "async-trait",
  "chrono",
  "nexofs-api-governor",
  "nexofs-conflicts",
