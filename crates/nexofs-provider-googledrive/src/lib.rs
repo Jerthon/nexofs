@@ -44,7 +44,7 @@ use async_trait::async_trait;
 use dto::{GoogleChangeList, GoogleFile, GoogleFileList, GoogleStartPageToken, GoogleThumbnail, GoogleUserInfo, TokenResponse, FOLDER_MIME_TYPE};
 use futures_util::TryStreamExt;
 use http_error::{ensure_success, map_transport_error};
-use mapping::map_file;
+use mapping::{map_file, remote_name};
 use nexofs_domain::{ProviderId, RemoteItemId, SecretToken};
 use nexofs_provider_api::*;
 use reqwest::{Client, Method};
@@ -128,7 +128,7 @@ impl GoogleDriveProvider {
         let query = format!(
             "'{}' in parents and trashed = false and name = '{}'",
             Self::escape_query_literal(&parent_id),
-            Self::escape_query_literal(name)
+            Self::escape_query_literal(&remote_name(name))
         );
         let mut url = Url::parse(&format!("{DRIVE_BASE}/files")).expect("URL base estática válida");
         url.query_pairs_mut().append_pair("q", &query).append_pair("fields", &format!("files({FILE_FIELDS})")).append_pair("pageSize", "1");
@@ -160,7 +160,7 @@ impl GoogleDriveProvider {
         existing_file_id: Option<&str>,
         token: &SecretToken,
     ) -> ProviderResult<String> {
-        let mut body = serde_json::json!({ "name": name });
+        let mut body = serde_json::json!({ "name": remote_name(name) });
         let (method, url) = match existing_file_id {
             // Só o conteúdo: o nome local de uma duplicata ("Ata (2).pdf")
             // não é o nome do arquivo na nuvem e não deve renomeá-lo.
@@ -534,7 +534,7 @@ impl CloudProvider for GoogleDriveProvider {
             return Err(ProviderError::new(ProviderErrorKind::AlreadyExists, format!("já existe um item chamado '{}' nesta pasta", request.name)));
         }
 
-        let mut body = serde_json::json!({ "name": request.name, "mimeType": FOLDER_MIME_TYPE });
+        let mut body = serde_json::json!({ "name": remote_name(&request.name), "mimeType": FOLDER_MIME_TYPE });
         if let Some(parent) = &request.parent_remote_item_id {
             body["parents"] = serde_json::json!([parent.as_ref()]);
         }
@@ -553,7 +553,7 @@ impl CloudProvider for GoogleDriveProvider {
 
         let mut body = serde_json::Map::new();
         if let Some(new_name) = &request.new_name {
-            body.insert("name".to_string(), serde_json::Value::String(new_name.clone()));
+            body.insert("name".to_string(), serde_json::Value::String(remote_name(new_name)));
         }
 
         let mut url = Url::parse(&format!("{DRIVE_BASE}/files/{}", request.remote_item_id.as_ref())).expect("URL base estática válida");

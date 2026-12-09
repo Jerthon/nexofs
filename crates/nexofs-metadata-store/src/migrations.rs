@@ -29,6 +29,10 @@ const MIGRATIONS: &[Migration] = &[
         version: 4,
         sql: include_str!("../../../migrations/0004_duplicate_remote_names.sql"),
     },
+    Migration {
+        version: 5,
+        sql: include_str!("../../../migrations/0005_slash_in_names.sql"),
+    },
 ];
 
 pub fn run(conn: &mut Connection) -> rusqlite::Result<()> {
@@ -108,5 +112,31 @@ mod tests {
         assert_eq!(query("SELECT children_state FROM items WHERE item_id = 'g-root'"), "UNKNOWN");
         assert_eq!(query("SELECT children_state FROM items WHERE item_id = 'g-busy'"), "LOADED", "relistar desfaria o rename na fila");
         assert_eq!(query("SELECT children_state FROM items WHERE item_id = 'o-root'"), "LOADED");
+    }
+
+    #[test]
+    fn replaces_the_slash_the_kernel_rejects_in_indexed_names_unless_a_sibling_already_holds_the_new_name() {
+        let mut conn = Connection::open_in_memory().unwrap();
+        for migration in MIGRATIONS.iter().filter(|m| m.version <= 4) {
+            conn.execute_batch(migration.sql).unwrap();
+        }
+        conn.pragma_update(None, "user_version", 4).unwrap();
+        conn.execute_batch(
+            "INSERT INTO providers VALUES ('googledrive', 'Google', '{}', 0, 0);
+             INSERT INTO accounts (account_id, provider_id, provider_account_id, account_type, display_name, auth_state, created_at, updated_at) VALUES ('g', 'googledrive', 'g', 'PERSONAL', 'G', 'VALID', 0, 0);
+             INSERT INTO namespaces (namespace_id, account_id, remote_namespace_id, display_name, namespace_type, mount_path, mount_state, created_at, updated_at) VALUES ('ng', 'g', 'root', 'G', 'PERSONAL', '/g', 'MOUNTED', 0, 0);
+             INSERT INTO items (item_id, namespace_id, remote_item_id, parent_item_id, name, normalized_name, item_type, created_at, updated_at) VALUES
+                 ('root', 'ng', NULL, NULL, '', '', 'DIRECTORY', 0, 0),
+                 ('slash', 'ng', 'r1', 'root', 'Ata 01/2026', 'ata 01/2026', 'FILE', 0, 0),
+                 ('taken', 'ng', 'r2', 'root', 'a/b', 'a/b', 'FILE', 0, 0),
+                 ('holder', 'ng', 'r3', 'root', 'a／b', 'a／b', 'FILE', 0, 0);",
+        )
+        .unwrap();
+
+        run(&mut conn).unwrap();
+
+        let name = |id: &str| -> String { conn.query_row("SELECT name || '|' || normalized_name FROM items WHERE item_id = ?1", [id], |row| row.get(0)).unwrap() };
+        assert_eq!(name("slash"), "Ata 01／2026|ata 01／2026");
+        assert_eq!(name("taken"), "a/b|a/b", "renomear violaria o índice único e travaria a abertura do banco");
     }
 }

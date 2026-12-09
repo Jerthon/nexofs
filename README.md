@@ -111,6 +111,7 @@ Para acessar essas pastas, o NexoFS pede a permissão `Files.ReadWrite.All`. Con
 No Google Drive:
 
 - Uma pasta pode ter dois arquivos com o mesmo nome. Localmente, o segundo aparece como `Nome (2).ext` (e assim por diante); o nome na nuvem não muda.
+- O Google aceita `/` em nomes de arquivo, o Linux não. Localmente, a barra aparece como `／`, que é visualmente igual. Ao renomear ou criar pelo NexoFS, o `／` volta a ser `/` na nuvem.
 - Documentos, Planilhas e Apresentações do Google aparecem na pasta, mas não abrem pelo NexoFS: abra-os no navegador.
 - Se a conta aparecer como **Sem acesso**, o Google está recusando as chamadas da conta. A mensagem do Google aparece logo abaixo da conta; a mais comum é a Drive API desativada no projeto do Google Cloud dono das credenciais, que se resolve ativando a API no link indicado.
 

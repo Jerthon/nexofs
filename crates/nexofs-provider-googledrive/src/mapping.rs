@@ -4,6 +4,21 @@ use crate::dto::{GoogleFile, FOLDER_MIME_TYPE};
 use nexofs_domain::RemoteItemId;
 use nexofs_provider_api::{ItemKind, RemoteItem};
 
+// O Drive aceita '/' em nomes, mas o kernel recusa com EIO uma entrada de
+// readdir que o contenha — e descarta o resto da listagem junto. Mesma troca
+// que o rclone usa: a barra de largura total é visualmente idêntica.
+const FULLWIDTH_SOLIDUS: &str = "\u{FF0F}";
+
+pub fn local_name(remote: &str) -> String {
+    remote.replace('/', FULLWIDTH_SOLIDUS)
+}
+
+/// Um nome que já tinha '／' na nuvem volta como '/' se renomeado por aqui —
+/// raro, e o preço de um renomear local manter a barra original.
+pub fn remote_name(local: &str) -> String {
+    local.replace(FULLWIDTH_SOLIDUS, "/")
+}
+
 fn parse_rfc3339_to_unix(value: &Option<String>) -> Option<i64> {
     value
         .as_deref()
@@ -23,7 +38,7 @@ pub fn map_file(item: GoogleFile) -> RemoteItem {
     RemoteItem {
         remote_item_id: RemoteItemId::from(item.id),
         parent_remote_item_id,
-        name: item.name.unwrap_or_default(),
+        name: item.name.as_deref().map(local_name).unwrap_or_default(),
         kind,
         size_bytes: item.size.and_then(|s| s.parse().ok()).unwrap_or(0),
         mime_type: item.mime_type,
@@ -72,6 +87,15 @@ mod tests {
         assert_eq!(item.parent_remote_item_id.map(|id| id.0), Some("parent-1".to_string()));
         assert!(item.remote_modified_at_unix.is_some());
         assert!(item.remote_created_at_unix.is_some());
+    }
+
+    #[test]
+    fn slash_in_remote_name_becomes_fullwidth_and_round_trips() {
+        let mut file = base_file();
+        file.name = Some("Relatório 01/2026.pdf".to_string());
+        let item = map_file(file);
+        assert_eq!(item.name, "Relatório 01\u{FF0F}2026.pdf");
+        assert_eq!(remote_name(&item.name), "Relatório 01/2026.pdf");
     }
 
     #[test]
