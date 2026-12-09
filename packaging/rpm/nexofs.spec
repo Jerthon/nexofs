@@ -1,5 +1,5 @@
 Name:           nexofs
-Version:        0.1.4
+Version:        0.1.5
 Release:        1%{?dist}
 Summary:        Sistema de arquivos multi-nuvem (FUSE)
 
@@ -83,6 +83,12 @@ install -Dm644 desktop/src-tauri/icons/icon.png %{buildroot}%{_datadir}/icons/hi
 %systemd_user_postun_with_restart nexofsd.service
 
 %changelog
+* Wed Dec 09 2026 NexoFS <noreply@nexofs.dev> - 0.1.5-1
+- Google Drive: arquivos com "/" no nome faziam a pasta mostrar só parte
+  dos itens e o "ls" falhar com "Erro de entrada/saída". O Linux não aceita
+  "/" em nomes; a barra agora aparece como "／", visualmente igual, e volta
+  a ser "/" na nuvem ao renomear ou criar pelo NexoFS.
+
 * Sun Dec 06 2026 NexoFS <noreply@nexofs.dev> - 0.1.4-1
 - A sessão com a nuvem passa a ser renovada antes de vencer em todas as
   chamadas. Antes, só o envio de arquivos a renovava: cerca de 1h depois
